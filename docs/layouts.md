@@ -1,0 +1,25 @@
+# Campus Day layouts
+
+## Shared screen
+
+Campus Day wordmark, refresh and Settings actions, a large destination heading, and a scrolling content area. Insets protect the system bars. A dark inset bar labels Today, Attendance, and Results. Status text is section-specific and includes the last successful sync time. First load shows progress. A verified empty state explains what was absent. Offline, format-change and expiry states keep readable cached content with a recovery action.
+
+## Today
+
+A lime-accented next-class panel shows the campus start time and class metadata. Previous/next arrows, a date picker, and a Today action control the timeline. A slim period rail lines up class cards vertically. Breaks are labeled separators. A past-date row distinguishes present, absent, and unrecorded periods, and shows a topic when supplied.
+
+## Attendance
+
+An overall count panel precedes regular subject rows. Each row exposes the exact count and a textual threshold status. Lavender forecast rows show the target and projected recovery period or the reason it is unavailable. Plan a skip opens a dedicated screen. It starts on the next scheduled class day and offers Tomorrow, a date picker, day-part presets and individually selectable periods. Each affected subject shows its current attendance and side-by-side projections for attending and skipping. An unmatched course code can be linked to a named timetable subject from Attendance.
+
+## Results
+
+A restrained published-CGPA panel precedes expandable semester rows with SGPA, credits and grades. A separate lavender planner holds the target, registration credit fields, semester sliders, running CGPA, and three goal answers. Unknown weights prevent exact projections. An impossible goal shows the maximum for its timeframe.
+
+## Settings and sign-in
+
+Settings contains account actions, calendar bounds, calendar coverage and one-day overrides. A working day can borrow a selected weekday template. The official ETLab login appears in its own browser surface in the app. Expiry keeps the last synced view while providing a sign-in action. Explicit sign-out clears the account's local state.
+
+## Widget
+
+One vertically stacked widget uses a lime next-class card and a lavender overall-attendance card inside a dark frame. The next class shows its subject, start time, period, and date when needed. The schedule area links to Today and the lower half to Attendance. Expired and fresh-install states offer sign-in. No student name, IDs, or grades appear.
