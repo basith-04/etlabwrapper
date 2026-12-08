@@ -1,0 +1,37 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="6dp" android:background="@drawable/widget_background">
+
+    <LinearLayout android:id="@+id/widget_schedule" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1.2" android:orientation="vertical"
+        android:gravity="center_vertical" android:background="@drawable/widget_lime"
+        android:paddingHorizontal="12dp" android:paddingVertical="4dp">
+        <TextView android:id="@+id/widget_time" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:maxLines="1" android:ellipsize="end" android:textColor="#35430E"
+            android:fontFamily="sans-serif-medium" android:textSize="11sp" />
+        <TextView android:id="@+id/widget_next" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:maxLines="2" android:ellipsize="end" android:textColor="#171A15"
+            android:textSize="17sp" android:textStyle="bold" />
+    </LinearLayout>
+
+    <RelativeLayout android:id="@+id/widget_attendance" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="5dp"
+        android:background="@drawable/widget_attendance" android:paddingHorizontal="12dp" android:paddingVertical="4dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_toStartOf="@+id/widget_overall" android:layout_centerVertical="true"
+            android:orientation="vertical">
+            <TextView android:id="@+id/widget_attendance_title" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:text="@string/widget_overall_label"
+                android:fontFamily="sans-serif-medium" android:textColor="#221B32" android:textSize="13sp" />
+            <TextView android:id="@+id/widget_attendance_status" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:maxLines="1" android:ellipsize="end"
+                android:textColor="#574A70" android:textSize="11sp" />
+        </LinearLayout>
+        <TextView android:id="@+id/widget_overall" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_marginStart="6dp" android:maxLines="1"
+            android:layout_alignParentEnd="true" android:layout_centerVertical="true"
+            android:fontFamily="sans-serif-medium" android:textColor="#171A15" android:textSize="26sp"
+            android:fontFeatureSettings="tnum" />
+    </RelativeLayout>
+</LinearLayout>

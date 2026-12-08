@@ -1,0 +1,11 @@
+<resources>
+    <string name="login_back">Back to Campus Day</string>
+    <string name="login_opening">Opening official ETLab sign-in…</string>
+    <string name="login_tls">ETLab’s secure connection could not be verified.</string>
+    <string name="login_network">ETLab could not be reached. Go back and try again.</string>
+    <string name="login_official">Official ETLab sign-in · vjec.etlab.app</string>
+    <string name="login_confirming">Confirming your ETLab session…</string>
+    <string name="login_unconfirmed">ETLab did not confirm a student session. Try signing in again.</string>
+    <string name="login_private_failure">Campus Day could not prepare private sign-in.</string>
+    <string name="widget_overall_label">Overall attendance</string>
+</resources>

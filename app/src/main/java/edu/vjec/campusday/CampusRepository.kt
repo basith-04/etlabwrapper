@@ -1,0 +1,326 @@
+package edu.vjec.campusday
+
+import android.app.Application
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.net.URI
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlin.coroutines.resume
+
+const val portalOrigin = "https://vjec.etlab.app"
+const val loginUrl = "$portalOrigin/user/login"
+private const val timetablePath = "/student/timetable"
+private const val attendancePath = "/ktuacademics/student/attendance"
+private const val resultsPath = "/universityexam/student/examresult"
+
+fun portalUri(value: String): URI? = runCatching { URI(value) }.getOrNull()?.takeIf {
+    it.scheme == "https" && it.host.equals("vjec.etlab.app", true) &&
+        (it.port == -1 || it.port == 443) && it.userInfo == null
+}
+
+fun loginPath(path: String) = path.trimEnd('/').substringBeforeLast(".html").endsWith("/login", true)
+
+private class PortalClient(private val userAgent: String) {
+    fun get(route: String): Pair<String, String> {
+        var uri = portalUri(if (route.startsWith('/')) portalOrigin + route else route) ?: throw ChangedMarkup()
+        repeat(8) {
+            if (loginPath(uri.path.orEmpty())) throw ExpiredSession()
+            val cookies = CookieManager.getInstance()
+            val connection = uri.toURL().openConnection() as HttpsURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 12_000
+                connection.setRequestProperty("User-Agent", userAgent)
+                connection.setRequestProperty("Accept", "text/html,application/xhtml+xml")
+                connection.setRequestProperty("Cache-Control", "no-store")
+                cookies.getCookie(uri.toString())?.let { connection.setRequestProperty("Cookie", it) }
+                val code = connection.responseCode
+                if (code == 401) throw ExpiredSession()
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = connection.getHeaderField("Location") ?: throw ChangedMarkup()
+                    val target = portalUri(uri.resolve(location).toString()) ?: throw ChangedMarkup()
+                    storeCookies(connection, cookies, uri)
+                    uri = target
+                } else {
+                    if (code != 200) throw PortalUnavailable()
+                    if (connection.contentType?.contains("html", true) != true) throw ChangedMarkup()
+                    val result = connection.inputStream.use { input ->
+                        val body = ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val length = input.read(buffer)
+                            if (length < 0) break
+                            if (body.size() + length > 4_000_000) throw ChangedMarkup()
+                            body.write(buffer, 0, length)
+                        }
+                        body.toString(Charsets.UTF_8.name())
+                    }
+                    if (isLoginHtml(result)) throw ExpiredSession()
+                    storeCookies(connection, cookies, uri)
+                    return result to uri.toString()
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }
+        throw ChangedMarkup()
+    }
+
+    private fun storeCookies(connection: HttpsURLConnection, cookies: CookieManager, uri: URI) {
+        connection.headerFields.entries.filter { it.key.equals("Set-Cookie", true) }
+            .flatMap { it.value }.forEach { cookies.setCookie(uri.toString(), it) }
+    }
+
+    fun page(route: String) = get(route).let { (html, url) -> PortalHtml.document(html, url) }
+}
+
+private class PortalUnavailable : IOException()
+
+private class Vault(context: Context) {
+    private val file = AtomicFile(File(context.noBackupFilesDir, "student.snapshot"))
+    private val alias = "campus.day.snapshot"
+    private val json = Json { ignoreUnknownKeys = true }
+    private val keys get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun key(): SecretKey = (keys.getKey(alias, null) as? SecretKey)
+        ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256).build())
+            generateKey()
+        }
+
+    fun read(): Snapshot = try {
+        val blob = file.readFully()
+        require(blob.size > 28)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, blob.copyOfRange(0, 12)))
+        json.decodeFromString<Snapshot>(String(cipher.doFinal(blob, 12, blob.size - 12), Charsets.UTF_8))
+    } catch (_: Exception) { Snapshot() }
+
+    fun write(snapshot: Snapshot) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val blob = cipher.iv + cipher.doFinal(json.encodeToString(snapshot).toByteArray(Charsets.UTF_8))
+        val stream = file.startWrite()
+        try {
+            stream.write(blob)
+            file.finishWrite(stream)
+        } catch (failure: Exception) {
+            file.failWrite(stream)
+            throw failure
+        }
+    }
+
+    fun clear() {
+        file.delete()
+        keys.deleteEntry(alias)
+    }
+}
+
+enum class Section { TIMETABLE, ATTENDANCE, HISTORY, RESULTS }
+enum class SyncIssue { OFFLINE, PORTAL, FORMAT, STORAGE }
+data class CampusState(
+    val snapshot: Snapshot = Snapshot(),
+    val refreshing: Boolean = false,
+    val issues: Map<Section, SyncIssue> = emptyMap()
+)
+
+class CampusApp : Application() {
+    lateinit var repository: CampusRepository
+        private set
+    override fun onCreate() {
+        super.onCreate()
+        WebView.setWebContentsDebuggingEnabled(false)
+        CookieManager.getInstance().setAcceptCookie(true)
+        repository = CampusRepository(this)
+    }
+}
+
+class CampusRepository(private val app: CampusApp) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val vault = Vault(app)
+    private val client = PortalClient(android.webkit.WebSettings.getDefaultUserAgent(app))
+    private val lock = Mutex(locked = true)
+    private val current = MutableStateFlow(CampusState())
+    val state = current.asStateFlow()
+    private var loginOpen = false
+
+    init {
+        scope.launch {
+            try { current.value = CampusState(vault.read()) } finally { lock.unlock() }
+        }
+    }
+
+    suspend fun snapshot(): Snapshot = lock.withLock { current.value.snapshot }
+
+    private fun commit(value: Snapshot) {
+        vault.write(value)
+        current.value = current.value.copy(snapshot = value)
+    }
+
+    fun change(update: (Snapshot) -> Snapshot) {
+        scope.launch {
+            lock.withLock {
+                try { commit(update(current.value.snapshot)) }
+                catch (_: Exception) { flag(Section.TIMETABLE, SyncIssue.STORAGE) }
+            }
+            CampusWidget.renderAll(app)
+        }
+    }
+
+    suspend fun beginLogin() = lock.withLock {
+        loginOpen = true
+        try {
+            val previous = current.value.snapshot
+            if (previous.session == Session.ACTIVE) commit(previous.expired())
+            clearBrowser()
+        } catch (failure: Exception) {
+            loginOpen = false
+            throw failure
+        }
+    }
+
+    suspend fun finishLogin(): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock {
+            if (!loginOpen) return@withLock false
+            try {
+                val (_, finalUrl) = client.get(timetablePath)
+                if (portalUri(finalUrl)?.path?.trimEnd('/') != timetablePath) return@withLock false
+                val fresh = establishedLogin()
+                commit(fresh)
+                CookieManager.getInstance().flush()
+                current.value = CampusState(fresh)
+                loginOpen = false
+                true
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (_: Exception) {
+                false
+            }
+        }.also { if (it) CampusWidget.renderAll(app) }
+    }
+
+    suspend fun cancelLogin() = lock.withLock {
+        if (loginOpen) {
+            clearBrowser()
+            loginOpen = false
+        }
+    }
+
+    fun signOut() {
+        scope.launch {
+            lock.withLock {
+                loginOpen = false
+                current.value = CampusState()
+                try { vault.clear() } finally {
+                    clearBrowser()
+                    CampusWidget.renderAll(app)
+                }
+            }
+        }
+    }
+
+    private suspend fun clearBrowser() = withContext(Dispatchers.Main.immediate) {
+        val cookies = CookieManager.getInstance()
+        suspendCancellableCoroutine<Unit> { continuation ->
+            cookies.removeAllCookies { if (continuation.isActive) continuation.resume(Unit) }
+        }
+        WebStorage.getInstance().deleteAllData()
+        withContext(Dispatchers.IO) { cookies.flush() }
+    }
+
+    private fun flag(section: Section, issue: SyncIssue?) {
+        current.value = current.value.copy(issues = if (issue == null) current.value.issues - section
+            else current.value.issues + (section to issue))
+    }
+
+    suspend fun refresh() = withContext(Dispatchers.IO) {
+        if (!lock.tryLock()) return@withContext
+        try {
+            if (loginOpen || current.value.snapshot.session != Session.ACTIVE) return@withContext
+            current.value = current.value.copy(refreshing = true)
+            try {
+                section(Section.TIMETABLE) {
+                    val schedule = PortalHtml.timetable(client.page(timetablePath))
+                    it.copy(timetable = saved(schedule))
+                }
+                val landing = runCatching { client.page(attendancePath) }
+                var report: org.jsoup.nodes.Document? = null
+                section(Section.ATTENDANCE) {
+                    val page = landing.getOrThrow()
+                    val regular = PortalHtml.regularLink(page)
+                    report = regular?.let(client::page) ?: page
+                    it.copy(attendance = saved(PortalHtml.attendance(requireNotNull(report), regular != null)))
+                }
+                section(Section.HISTORY) {
+                    val page = landing.getOrThrow()
+                    val source = report ?: page
+                    val link = PortalHtml.historyLink(source) ?: if (source != page) PortalHtml.historyLink(page) else null
+                    val history = PortalHtml.history(link?.let(client::page) ?: page)
+                    it.copy(history = saved(history))
+                }
+                section(Section.RESULTS) {
+                    val page = client.page(resultsPath)
+                    val links = PortalHtml.resultLinks(page)
+                    val results = links.map { link -> PortalHtml.result(client.page(link.href), link.semester) }
+                    it.copy(results = saved(results))
+                }
+                CookieManager.getInstance().flush()
+            } catch (_: ExpiredSession) {
+                val expired = current.value.snapshot.expired()
+                try { commit(expired) } catch (_: Exception) { current.value = current.value.copy(snapshot = expired) }
+            }
+        } finally {
+            current.value = current.value.copy(refreshing = false)
+            lock.unlock()
+            CampusWidget.renderAll(app)
+        }
+    }
+
+    private fun <T> saved(value: T) = Saved(value, System.currentTimeMillis())
+
+    private fun section(section: Section, update: (Snapshot) -> Snapshot) {
+        try {
+            val updated = update(current.value.snapshot)
+            try { commit(updated); flag(section, null) }
+            catch (_: Exception) { flag(section, SyncIssue.STORAGE) }
+        } catch (failure: Exception) {
+            val issue = when (failure) {
+                is CancellationException, is ExpiredSession -> throw failure
+                is ChangedMarkup, is IllegalArgumentException -> SyncIssue.FORMAT
+                is PortalUnavailable -> SyncIssue.PORTAL
+                is IOException -> SyncIssue.OFFLINE
+                else -> SyncIssue.FORMAT
+            }
+            flag(section, issue)
+        }
+    }
+}
