@@ -8,6 +8,9 @@ import android.util.AtomicFile
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -156,8 +159,19 @@ data class CampusState(
 class CampusApp : Application() {
     lateinit var repository: CampusRepository
         private set
+    internal lateinit var updates: UpdateGate
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val installedVersion = packageManager.getPackageInfo(packageName, 0).longVersionCode
+        updates = UpdateGate(installedVersion, FirebaseUpdatePolicySource(updateScope),
+            AndroidUpdatePolicyCache(this), updateScope)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) = updates.startListening()
+            override fun onStop(owner: LifecycleOwner) = updates.stopListening()
+        })
         WebView.setWebContentsDebuggingEnabled(false)
         CookieManager.getInstance().setAcceptCookie(true)
         repository = CampusRepository(this)

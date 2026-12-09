@@ -6,7 +6,9 @@ The official WebView handles credential entry. Android CookieManager owns the se
 
 Parsed records are written atomically in private, backup-excluded app storage and encrypted with an Android Keystore AES key. Raw authenticated HTML, authentication cookies and account identifiers are not serialized in snapshots. Explicit sign-out clears the snapshot and widgets. Device backup and transfer exclude all app state. Screens containing personal records disable screenshots. WebView inspection is disabled in the signed debug pilot. The widget intentionally displays only schedule and attendance summaries.
 
-Sync validates required structures before committing each section. A login page, unexpected redirect, incomplete detail fetch, or malformed numeric value does not overwrite a snapshot. Errors use app-defined messages without response bodies or account URLs. There is no backend, analytics, external identity service, or runtime calendar download. Tests use invented subjects and records.
+Sync validates required structures before committing each section. A login page, unexpected redirect, incomplete detail fetch, or malformed numeric value does not overwrite a snapshot. Errors use app-defined messages without response bodies or account URLs. Tests use invented subjects and records.
+
+Firebase Remote Config serves the minimum supported Android version and APK download URL. The SDK uses its own installation identity for these requests. Student data and ETLab authentication stay outside Firebase. Campus Day stores the last validated release policy separately from the student snapshot.
 
 Forecast inputs combine dated recorded periods with the regular totals and a local teaching calendar. Forecasts begin with future periods and exclude recorded slots. If the report cannot establish same-day coverage, projections conservatively begin the following day. The editable S6 calendar is a partial schedule until confirmed. Planner starting points use official cumulative grade points when available and otherwise estimate from published CGPA and completed credits. Unknown future registration weights are editable in the planner.
 

@@ -28,6 +28,17 @@ The build produces the APK linked above. Run the unit tests and Android lint wit
 ./gradlew testDebugUnitTest lintDebug
 ```
 
+## Mandatory update releases
+
+Keep the existing `app/google-services.json` in the checkout. Gradle's `verifyFirebaseConfig` task checks that it matches Firebase project `campus-9af14` and Android application ID `edu.vjec.campusday`. Both build variants process it locally, and Git ignores the file.
+
+1. Increment `versionCode` in `app/build.gradle.kts`. Keep the application ID and sign the APK with the same certificate as the installed version.
+2. Upload the signed APK to a GitHub Release and test the direct APK download and installation over the previous version. Use a versioned link in the form `https://github.com/basith-04/etlabwrapper/releases/download/<tag>/<asset>.apk`.
+3. Publish `apk_url` and `min_supported_version_code` together in the same Firebase Remote Config change. The minimum is the oldest version code that can open the app.
+4. Verify an older install stays blocked after returning from the browser without installing, and verify the updated app opens. If you need to roll back the requirement, publish a lower minimum with a valid APK URL.
+
+Remote Config carries only release policy. Campus Day keeps the last valid policy on the device so mandatory updates still apply offline. Students need an APK that includes this gate before later minimum-version changes can prompt them to update.
+
 ## Project documentation
 
 - [Requirements](docs/requirements.md)

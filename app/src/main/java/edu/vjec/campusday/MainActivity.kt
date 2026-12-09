@@ -1,5 +1,6 @@
 package edu.vjec.campusday
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
@@ -32,6 +33,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -40,6 +45,9 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal val Canvas = Color(0xFFF8F8F3)
@@ -63,11 +71,14 @@ internal fun Long.fresh() = Instant.ofEpochMilli(this).atZone(campusZone).format
 
 class MainActivity : ComponentActivity() {
     private val repository get() = (application as CampusApp).repository
+    private val updates get() = (application as CampusApp).updates
     private val destination = mutableStateOf("Today")
     private var signInOpen = false
     private val signIn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         signInOpen = false
-        if (result.resultCode == RESULT_OK) repository.scope.launch { repository.refresh() }
+        if (result.resultCode == RESULT_OK && updates.state.value.screen == UpdateScreen.ALLOWED) {
+            repository.scope.launch { repository.refresh() }
+        }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,30 +86,60 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         openDestination(intent)
         CampusJobs.ensure(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                updates.state.map { it.screen }.distinctUntilChanged().collectLatest { screen ->
+                    if (screen == UpdateScreen.ALLOWED) {
+                        if (repository.snapshot().session == Session.ACTIVE) repository.refresh()
+                        CampusWidget.renderAll(this@MainActivity)
+                    }
+                }
+            }
+        }
         setContent {
             MaterialTheme(colorScheme = campusColors, typography = Typography(
                 headlineLarge = TextStyle(fontSize = 34.sp, lineHeight = 41.sp, fontWeight = FontWeight.Bold),
                 titleLarge = TextStyle(fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold)
             )) {
-                val state by repository.state.collectAsState()
-                CampusScreen(state, destination.value, { destination.value = it },
-                    refresh = { repository.scope.launch { repository.refresh() } },
-                    login = {
-                        if (!signInOpen) {
-                            signInOpen = true
-                            signIn.launch(Intent(this, SignInActivity::class.java))
-                        }
-                    },
-                    logout = repository::signOut, change = repository::change)
+                val update by updates.state.collectAsState()
+                if (update.screen == UpdateScreen.ALLOWED) {
+                    val state by repository.state.collectAsState()
+                    CampusScreen(state, destination.value, { destination.value = it },
+                        refresh = { repository.scope.launch { repository.refresh() } },
+                        login = {
+                            if (!signInOpen && updates.state.value.screen == UpdateScreen.ALLOWED) {
+                                signInOpen = true
+                                signIn.launch(Intent(this, SignInActivity::class.java))
+                            }
+                        },
+                        logout = repository::signOut, change = repository::change)
+                } else {
+                    UpdateGateScreen(update, ::openUpdateInBrowser, updates::check, ::finishAffinity)
+                }
             }
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        repository.scope.launch {
-            if (repository.snapshot().session == Session.ACTIVE) repository.refresh()
-            CampusWidget.renderAll(this@MainActivity)
+    override fun onResume() {
+        super.onResume()
+        updates.check()
+    }
+
+    private fun openUpdateInBrowser(): Boolean {
+        val update = updates.state.value
+        val policy = update.policy ?: return false
+        if (update.screen != UpdateScreen.REQUIRED) return false
+        val browser = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+        val download = Intent(Intent.ACTION_VIEW, policy.apkUrl.toUri().normalizeScheme())
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .apply { selector = browser }
+        return try {
+            startActivity(download)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
         }
     }
     override fun onNewIntent(intent: Intent) {

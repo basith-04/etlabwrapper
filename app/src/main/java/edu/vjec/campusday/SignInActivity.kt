@@ -22,10 +22,12 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class SignInActivity : ComponentActivity() {
     private val repository get() = (application as CampusApp).repository
+    private val updates get() = (application as CampusApp).updates
     private lateinit var browser: WebView
     private lateinit var status: TextView
     private var checking = false
@@ -35,6 +37,10 @@ class SignInActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (updates.state.value.screen != UpdateScreen.ALLOWED) {
+            finish()
+            return
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -103,6 +109,11 @@ class SignInActivity : ComponentActivity() {
         screen.addView(browser, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(screen)
         lifecycleScope.launch {
+            updates.state.first { it.screen == UpdateScreen.REQUIRED }
+            screen.visibility = View.INVISIBLE
+            finish()
+        }
+        lifecycleScope.launch {
             try {
                 repository.beginLogin()
                 prepared = true
@@ -115,11 +126,18 @@ class SignInActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!isFinishing) updates.check()
+    }
+
     override fun onDestroy() {
-        browser.stopLoading()
-        browser.clearCache(true)
-        browser.clearHistory()
-        browser.destroy()
+        if (::browser.isInitialized) {
+            browser.stopLoading()
+            browser.clearCache(true)
+            browser.clearHistory()
+            browser.destroy()
+        }
         if (!established && prepared) repository.scope.launch { repository.cancelLogin() }
         super.onDestroy()
     }
