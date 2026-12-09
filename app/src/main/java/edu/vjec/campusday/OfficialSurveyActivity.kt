@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.net.http.SslError
 import android.os.Bundle
 import android.view.View
-import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
@@ -37,7 +36,6 @@ class OfficialSurveyActivity : ComponentActivity() {
             finish()
             return
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         ViewCompat.setOnApplyWindowInsetsListener(screen) { view, insets ->
