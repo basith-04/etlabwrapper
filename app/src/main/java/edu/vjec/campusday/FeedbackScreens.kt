@@ -144,18 +144,18 @@ internal fun FeedbackSurveyScreen(
     fun available(entry: FeedbackEntry) = openSurvey && entry.open(now) &&
         !data.hasUnconfirmed(id, entry)
     for (entry in entries.filter { issues[it.id] == null }) {
-        FormListCard(entry, null, openSurvey && (entry.deadline == null || now < entry.deadline), btnEnabled, available(entry), open, official)
+        FormListCard(entry, null, openSurvey && (entry.deadline == null || now < entry.deadline), btnEnabled, available(entry), open, official, id)
     }
     val reviewEntries = entries.filter { issues[it.id] != null }
     if (reviewEntries.isNotEmpty()) Title("Needs review")
     for (entry in reviewEntries) {
-        FormListCard(entry, issues[entry.id], openSurvey && (entry.deadline == null || now < entry.deadline), btnEnabled, available(entry), open, official)
+        FormListCard(entry, issues[entry.id], openSurvey && (entry.deadline == null || now < entry.deadline), btnEnabled, available(entry), open, official, id)
     }
 }
 
 @Composable
 private fun FormListCard(entry: FeedbackEntry, issue: String?, openSurvey: Boolean, enabled: Boolean, canRate: Boolean,
-    open: (FeedbackEntry) -> Unit, official: (String) -> Unit) {
+    open: (FeedbackEntry) -> Unit, official: (String) -> Unit, surveyId: String) {
     Panel {
         Text(entry.teacher, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Body(listOfNotNull(entry.subject, entry.semester).joinToString(" · "))
@@ -167,8 +167,8 @@ private fun FormListCard(entry: FeedbackEntry, issue: String?, openSurvey: Boole
         })
         issue?.let { Body(it) }
         if (canRate) TextButton({ open(entry) }, enabled = enabled) { Text("Rate this teacher") }
-        if (issue != null && openSurvey && entry.link != null) {
-            TextButton({ official(entry.link) }, enabled = enabled) { Text("Open official form") }
+        if (issue != null && openSurvey) {
+            OfficialFeedbackForm(entry.link, surveyId, enabled, official)
         }
     }
 }
@@ -203,9 +203,9 @@ internal fun FeedbackFormScreen(
                 ui.loading -> Body("Reading ETLab’s questions…")
                 else -> Body("Review this form in ETLab.")
             }
-            if (entry.link != null && session == Session.ACTIVE && !ui.loading && !ui.submitting &&
+            if (session == Session.ACTIVE && !ui.loading && !ui.submitting &&
                 status != FeedbackStatus.SUBMITTED && survey?.open(now) == true) {
-                TextButton({ official(entry.link) }) { Text("Open official form") }
+                OfficialFeedbackForm(entry.link, route.survey, true, official)
             }
             if (open?.form == null && enabled) {
                 TextButton({ coordinator.open(route.survey, entry) }) { Text("Check form again") }
@@ -225,9 +225,7 @@ internal fun FeedbackFormScreen(
     if (staleDraft != null) {
         Panel {
             Body("ETLab changed this form. Your earlier draft is still saved. Review the official form before answering again.")
-            entry.link?.let { link ->
-                TextButton({ official(link) }, enabled = enabled) { Text("Open official form") }
-            }
+            OfficialFeedbackForm(entry.link, route.survey, enabled, official)
         }
         return
     }
@@ -267,8 +265,14 @@ internal fun FeedbackFormScreen(
     }, enabled = enabled) { Text("Submit feedback") }
     if (attempted && errors.isNotEmpty()) Text("Answer the highlighted questions.", color = AlertInk)
     if (ui.message != null) TextButton({ coordinator.open(route.survey, entry) }, enabled = enabled) { Text("Check form again") }
-    entry.link?.let { link ->
-        TextButton({ official(link) }, enabled = enabled) { Text("Open official form") }
+    OfficialFeedbackForm(entry.link, route.survey, enabled, official)
+}
+
+@Composable
+private fun OfficialFeedbackForm(link: String?, surveyId: String, enabled: Boolean, open: (String) -> Unit) {
+    val url = link ?: surveyId.takeIf { surveyUri(it) != null } ?: return
+    TextButton({ open(url) }, enabled = enabled) {
+        Text(if (link == null) "Open official ETLab survey" else "Open official form")
     }
 }
 

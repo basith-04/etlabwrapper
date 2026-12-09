@@ -54,13 +54,19 @@ internal class PortalClient(private val userAgent: String) {
     fun get(route: String) = request(route)
     fun surveyPage(route: String) = request(route, surveyOnly = true).let { (html, url) -> PortalHtml.document(html, url) }
 
+    fun surveyQuestions(navigation: FeedbackQuestionNavigation) =
+        request(navigation.action, surveyOnly = true, formBody = encodeForm(navigation.fields),
+            referrer = navigation.referrer).let { (html, url) -> PortalHtml.document(html, url) }
+
     fun submitFeedback(form: PreparedFeedback, answers: Map<String, String>) {
         if (surveyUri(form.action) == null || surveyUri(form.referrer) == null) throw ChangedMarkup()
-        val payload = form.payload(answers).joinToString("&") { (name, value) ->
+        request(form.action, surveyOnly = true, formBody = encodeForm(form.payload(answers)), referrer = form.referrer)
+    }
+
+    private fun encodeForm(fields: List<Pair<String, String>>) =
+        fields.joinToString("&") { (name, value) ->
             URLEncoder.encode(name, "UTF-8") + "=" + URLEncoder.encode(value, "UTF-8")
         }.toByteArray(Charsets.UTF_8)
-        request(form.action, surveyOnly = true, formBody = payload, referrer = form.referrer)
-    }
 
     private fun request(route: String, surveyOnly: Boolean = false, formBody: ByteArray? = null,
         referrer: String? = null): Pair<String, String> {

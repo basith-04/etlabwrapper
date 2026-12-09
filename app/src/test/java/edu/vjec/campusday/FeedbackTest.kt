@@ -120,6 +120,109 @@ class FeedbackTest {
         assertFalse(parsed.entries[2].open(soon))
     }
 
+    @Test fun answerQuestionsPostUsesOnlyTheSelectedRowsNavigationFields() {
+        val actions = mutableMapOf<String, FeedbackQuestionNavigation>()
+        val detail = FeedbackHtml.detail(Jsoup.parse(answerButtonTable(), surveyId), rawSurvey) { id, action ->
+            actions[id] = action
+        }
+        val (alice, bob, chris) = detail.entries
+        assertEquals(listOf(FeedbackStatus.PENDING, FeedbackStatus.PENDING, FeedbackStatus.SUBMITTED),
+            detail.entries.map { it.status })
+        assertEquals(alice.subject, bob.subject)
+        assertNotEquals(alice.id, bob.id)
+        assertTrue(alice.open(soon))
+        assertFalse(detail.open(deadline))
+        assertNull(alice.link)
+        assertEquals(setOf(alice.id, bob.id), actions.keys)
+        val aliceAction = actions.getValue(alice.id)
+        assertEquals("$portalOrigin/survey/user/answer/synthetic-survey", aliceAction.action)
+        assertEquals(surveyId, aliceAction.referrer)
+        assertEquals(listOf("fixture-token" to "fixture-csrf", "assignment" to "synthetic-a", "open" to ""),
+            aliceAction.fields)
+        assertEquals("synthetic-b", actions.getValue(bob.id).fields.toMap()["assignment"])
+
+        val aliceForm = requireNotNull(FeedbackHtml.questionPage(questionList(aliceAction, alice.teacher), aliceAction, alice))
+        val bobAction = actions.getValue(bob.id)
+        val bobForm = requireNotNull(FeedbackHtml.questionPage(questionList(bobAction, bob.teacher), bobAction, bob))
+        assertNull(FeedbackHtml.questionPage(questionList(aliceAction, bob.teacher), aliceAction, alice))
+        assertEquals(listOf("How clearly are concepts explained?", "Comments"), aliceForm.form.questions.map { it.label })
+        assertEquals(listOf(true, false), aliceForm.form.questions.map { it.required })
+        assertEquals(mapOf("rating" to "Required"), aliceForm.form.errors(emptyMap()))
+        val question = aliceForm.form.questions.first()
+        assertEquals(listOf("1 (Poor)", "2 (Average)", "3 (Good)", "4 (Very Good)", "5 (Excellent)"), question.options.map { it.label })
+        assertEquals(listOf("101", "205", "309", "412", "520"), (1..5).map(question::ratingValue))
+        val answers = aliceForm.form.applyRating(emptyMap(), 4)
+        assertEquals(mapOf("rating" to "412"), answers)
+        assertTrue(aliceForm.payload(answers).contains("rating" to "412"))
+        assertTrue(aliceForm.payload(answers).contains("comment" to ""))
+
+        val review = SurveyReview(detail, listOf(
+            CheckedFeedback(alice, aliceForm.form.signature, aliceForm.form.quickReason(null)),
+            CheckedFeedback(bob, bobForm.form.signature, bobForm.form.quickReason(null)),
+            CheckedFeedback(chris)
+        ), soon, 1)
+        assertEquals(setOf(alice.id, bob.id), review.eligible().keys)
+        val differentScale = requireNotNull(FeedbackHtml.questionPage(
+            questionList(aliceAction, alice.teacher, "2 (Sometimes)"), aliceAction, alice))
+        assertEquals("Uses a different rating scale", differentScale.form.quickReason(null))
+    }
+
+    private fun questionList(navigation: FeedbackQuestionNavigation, teacher: String, secondLabel: String = "2 (Average)") =
+        Jsoup.parse("""
+            <h3>Subject: Calculus<br>Teacher: $teacher</h3>
+            <form method="post" action="/survey/user/answer/synthetic-survey">
+              <input type="hidden" name="fixture-token" value="fixture-csrf">
+              <ul>
+                <li><div>How clearly are concepts explained?</div><div>
+                  <input type="radio" id="rating" name="rating" value="101">1 (Poor)<br>
+                  <input type="radio" name="rating" value="205">$secondLabel<br>
+                  <input type="radio" name="rating" value="309">3 (Good)<br>
+                  <input type="radio" name="rating" value="412">4 (Very Good)<br>
+                  <input type="radio" name="rating" value="520">5 (Excellent)<br>
+                </div></li>
+                <li><label>Comments</label><div><div><textarea name="comment"></textarea></div></div></li>
+              </ul>
+              <div><button type="submit" name="submit">Submit Answers</button></div>
+            </form>
+        """.trimIndent(), navigation.action)
+
+    @Test fun pendingStatusAloneOrAmbiguousNavigationCannotOpenAForm() {
+        val valid = answerButtonTable()
+        for (changed in listOf(
+            valid.replace("Answer Questions", "Unknown action"),
+            valid.replace("/survey/user/answer", "/survey/user/submit"),
+            valid.replace("/survey/user/answer", "https://example.com/survey/user/answer"),
+            valid.replace("type='hidden' name='assignment'", "type='radio' name='assignment'"),
+            valid.replace("</button>", "</button><button type='submit'>Answer Questions</button>")
+        )) {
+            val parsed = FeedbackHtml.detail(Jsoup.parse(changed, surveyId), rawSurvey) { _, _ ->
+                fail("Unresolved action became available")
+            }
+            assertEquals(listOf(FeedbackStatus.NEEDS_REVIEW, FeedbackStatus.NEEDS_REVIEW, FeedbackStatus.SUBMITTED),
+                parsed.entries.map { it.status })
+        }
+    }
+
+    private fun answerButtonTable(): String {
+        fun pending(number: Int, teacher: String, assignment: String) = """
+            <form method="post" action="/survey/user/answer/synthetic-survey">
+              <input type='hidden' name='fixture-token' value='fixture-csrf'>
+              <input type='hidden' name='assignment' value='$assignment'>
+              <tr><td>$number</td><td>Calculus</td><td>$teacher</td><td><div>Not Completed</div></td>
+                <td><button type='submit' class='btn btn-primary' name='open'>Answer Questions</button></td></tr>
+            </form>
+        """.trimIndent()
+        return """
+            <table><thead><tr><th>S.No</th><th>Subject</th><th>Teacher</th><th>Status</th><th></th></tr></thead>
+              <tbody>
+                ${pending(1, "Instructor A", "synthetic-a")}
+                ${pending(2, "Instructor B", "synthetic-b")}
+                <tr><td>3</td><td>Physics</td><td>Instructor C</td><td><div>Completed</div></td><td></td></tr>
+              </tbody>
+            </table>
+        """.trimIndent()
+    }
+
     @Test fun storedOptionValuesAreUsedAndOptionalCommentsStayBlank() {
         val prepared = requireNotNull(form())
         val model = prepared.form

@@ -13,20 +13,31 @@ import kotlinx.coroutines.launch
 
 internal class EtlabFeedbackPortal(private val client: PortalClient) {
     fun list() = FeedbackHtml.surveys(client.surveyPage(surveysUrl))
-    fun teacherDetail(row: SurveyListing): TeacherSurvey? =
-        FeedbackHtml.teacherDetail(client.surveyPage(row.survey.id), row)?.copy(checkedAt = System.currentTimeMillis())
+    fun teacherDetail(row: SurveyListing): TeacherSurvey? = surveyForms(row)?.survey
+
+    fun surveyForms(row: SurveyListing): SurveyForms? {
+        val navigation = mutableMapOf<String, FeedbackQuestionNavigation>()
+        val survey = FeedbackHtml.teacherDetail(client.surveyPage(row.survey.id), row) { id, action ->
+            navigation[id] = action
+        } ?: return null
+        return SurveyForms(survey.copy(checkedAt = System.currentTimeMillis()), navigation)
+    }
 
     fun detail(survey: TeacherSurvey): TeacherSurvey =
         FeedbackHtml.detail(client.surveyPage(survey.id), survey).copy(checkedAt = System.currentTimeMillis())
 
-    fun form(entry: FeedbackEntry): PreparedFeedback? {
+    fun form(forms: SurveyForms, entry: FeedbackEntry): PreparedFeedback? {
+        val navigation = forms.navigation[entry.id]
+        if (navigation != null) return FeedbackHtml.questionPage(client.surveyQuestions(navigation), navigation, entry)
         val link = entry.link ?: return null
-        val doc = client.surveyPage(link)
-        return FeedbackHtml.form(doc)?.takeIf { it.referrer == link }
+        return FeedbackHtml.form(client.surveyPage(link))?.takeIf { it.referrer == link }
     }
 
     fun submit(form: PreparedFeedback, answers: Map<String, String>) = client.submitFeedback(form, answers)
 }
+
+// Navigation fields can contain a session token. Keep them with the current read, outside the snapshot.
+internal data class SurveyForms(val survey: TeacherSurvey, val navigation: Map<String, FeedbackQuestionNavigation> = emptyMap())
 
 internal data class OpenFeedback(
     val survey: String,
@@ -153,16 +164,17 @@ internal class FeedbackCoordinator(
         run(epoch = epoch) { requestEpoch ->
             val form = repository.withFeedbackAccount(requestEpoch) {
                 val previous = data.surveys.singleOrNull { it.id == surveyId }
-                val latest = freshSurvey(surveyId)
+                val forms = freshSurvey(surveyId)
+                val latest = forms?.survey
                 val matched = previous?.let { latest?.replacement(it, entry) }
                 if (latest == null || matched == null || !latest.open(now()) || !matched.open(now())) {
                     OpenFeedback(surveyId, matched ?: entry, null, requestEpoch, "This form is no longer open for a new submission.")
                 } else if (data.hasUnconfirmed(surveyId, matched)) {
                     OpenFeedback(surveyId, matched, null, requestEpoch, reviewMessage)
                 } else {
-                    val prepared = portal.form(matched)
+                    val prepared = try { portal.form(forms, matched) } catch (_: ChangedMarkup) { null }
                     OpenFeedback(surveyId, matched, prepared?.form, requestEpoch,
-                        if (prepared == null) "The ETLab form needs review." else null)
+                        if (prepared == null) unsupportedFormMessage else null)
                 }
             }
             publish(requestEpoch) { it.copy(openForm = form) }
@@ -210,11 +222,12 @@ internal class FeedbackCoordinator(
                 if (previous?.status == FeedbackStatus.PENDING && !data.hasUnconfirmed(open.survey, previous)) {
                     save(data.copy(drafts = data.drafts + (key to draft)))
                 }
-                val latest = freshSurvey(open.survey)
+                val forms = freshSurvey(open.survey)
+                val latest = forms?.survey
                 val entry = latest?.entries?.singleOrNull { it.id == open.entry.id }
                 if (latest == null || entry == null || !latest.open(now()) || !entry.open(now()) ||
                     data.hasUnconfirmed(open.survey, entry) || !maySend(epoch)) return@withFeedbackAccount FormOutcome.PAUSED
-                val actual = portal.form(entry)
+                val actual = portal.form(forms, entry)
                 if (actual == null || actual.form.signature != draft.signature) return@withFeedbackAccount FormOutcome.PAUSED
                 submit(epoch, latest, entry, actual, draft.answers)
             }
@@ -245,7 +258,8 @@ internal class FeedbackCoordinator(
             try {
                 val count = runFeedbackSequence(eligible.keys.toList(), { maySend(epoch) }) { id ->
                     repository.withFeedbackAccount(epoch) {
-                        val latest = freshSurvey(fresh.survey.id)
+                        val forms = freshSurvey(fresh.survey.id)
+                        val latest = forms?.survey
                         val entry = latest?.entries?.singleOrNull { it.id == id }
                         if (latest == null || entry == null || !latest.open(now()) || !maySend(epoch))
                             return@withFeedbackAccount FormOutcome.PAUSED
@@ -258,7 +272,7 @@ internal class FeedbackCoordinator(
                         val key = feedbackKey(latest.id, id)
                         if (!entry.open(now()) || data.hasUnconfirmed(latest.id, entry) ||
                             data.rating != rating) return@withFeedbackAccount FormOutcome.PAUSED
-                        val form = portal.form(entry)
+                        val form = portal.form(forms, entry)
                         if (form == null || form.form.signature != eligible[id] ||
                             form.form.quickReason(data.drafts[key]) != null) return@withFeedbackAccount FormOutcome.PAUSED
                         submit(epoch, latest, entry, form, form.form.applyRating(emptyMap(), rating))
@@ -286,7 +300,8 @@ internal class FeedbackCoordinator(
     }
 
     private suspend fun inspect(epoch: Long, surveyId: String): SurveyReview? = repository.withFeedbackAccount(epoch) {
-        val survey = freshSurvey(surveyId) ?: return@withFeedbackAccount null
+        val fresh = freshSurvey(surveyId) ?: return@withFeedbackAccount null
+        val survey = fresh.survey
         if (!survey.open(now())) return@withFeedbackAccount SurveyReview(survey, emptyList(), now(), epoch)
         val forms = survey.entries.map { entry ->
             ensureCurrent()
@@ -296,8 +311,8 @@ internal class FeedbackCoordinator(
                 !entry.open(now()) -> CheckedFeedback(entry)
                 data.hasUnconfirmed(survey.id, entry) -> CheckedFeedback(entry, issue = reviewMessage)
                 else -> {
-                    val form = try { portal.form(entry) } catch (_: ChangedMarkup) { null }
-                    if (form == null) CheckedFeedback(entry, issue = "This ETLab form needs review.")
+                    val form = try { portal.form(fresh, entry) } catch (_: ChangedMarkup) { null }
+                    if (form == null) CheckedFeedback(entry, issue = unsupportedFormMessage)
                     else CheckedFeedback(entry, form.form.signature, form.form.quickReason(data.drafts[key]))
                 }
             }
@@ -305,12 +320,12 @@ internal class FeedbackCoordinator(
         SurveyReview(survey, forms, now(), epoch)
     }
 
-    private fun CampusRepository.FeedbackAccount.freshSurvey(id: String): TeacherSurvey? {
+    private fun CampusRepository.FeedbackAccount.freshSurvey(id: String): SurveyForms? {
         ensureCurrent()
         val row = portal.list().singleOrNull { it.survey.id == id } ?: return null
         val summary = row.survey
-        val detail = if (surveyUri(summary.id) != null) portal.teacherDetail(row) ?: return null else summary
-        save(data.updateSurvey(detail))
+        val detail = if (surveyUri(summary.id) != null) portal.surveyForms(row) ?: return null else SurveyForms(summary)
+        save(data.updateSurvey(detail.survey))
         return detail
     }
 
@@ -349,5 +364,6 @@ internal class FeedbackCoordinator(
         const val unavailableMessage = "ETLab no longer lists this survey as available."
         const val pauseMessage = "Submission paused. Check ETLab’s status before continuing."
         const val reviewMessage = "The previous submission hasn’t been confirmed. Review it in ETLab."
+        const val unsupportedFormMessage = "Campus Day couldn’t read the questions on this form. Open it in ETLab."
     }
 }

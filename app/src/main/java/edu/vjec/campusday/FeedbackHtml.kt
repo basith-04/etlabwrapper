@@ -10,6 +10,8 @@ import java.time.format.ResolverStyle
 import java.util.Locale
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.FormElement
+import org.jsoup.nodes.TextNode
 
 internal const val surveysUrl = "$portalOrigin/survey/user/viewall"
 
@@ -62,6 +64,32 @@ private fun surveyLink(anchors: List<Element>, labels: Set<String>): String? {
         .map { surveyUri(it.absUrl("href"))?.toASCIIString() ?: throw ChangedMarkup() }.distinct()
     if (links.size > 1) throw ChangedMarkup()
     return links.singleOrNull()
+}
+
+internal data class FeedbackQuestionNavigation(val action: String, val referrer: String, val fields: List<Pair<String, String>>)
+
+private fun questionNavigation(
+    button: Element, forms: List<FormElement>, referrer: String
+): FeedbackQuestionNavigation? {
+    // ETLab places the form outside the table row. Jsoup retains the HTML form ownership.
+    val form = forms.singleOrNull { candidate -> candidate.elements().any { it === button } } ?: return null
+    if (label(button.text()) != "answer questions" || !form.attr("method").equals("post", true) ||
+        form.attr("enctype").lowercase(Locale.ROOT) !in setOf("", "application/x-www-form-urlencoded") ||
+        form.hasAttr("onsubmit") || form.hasAttr("target") || button.hasAttr("onclick") ||
+        listOf("form", "formaction", "formmethod", "formenctype", "formtarget").any(button::hasAttr) ||
+        button.hasAttr("disabled") || button.closest("fieldset[disabled]") != null) return null
+    val action = surveyUri(form.absUrl("action"))?.takeIf {
+        it.path == "/survey/user/answer" || it.path.startsWith("/survey/user/answer/")
+    } ?: return null
+    if (form.id().isNotEmpty() && form.ownerDocument()?.select("[form]")?.any { it.attr("form") == form.id() } == true) return null
+    val fields = form.elements().map { control ->
+        if (control !== button && (!control.normalName().equals("input") || !control.attr("type").equals("hidden", true) ||
+                control.hasAttr("disabled") || control.hasAttr("form") || control.closest("fieldset[disabled]") != null)) return null
+        val name = control.attr("name").takeIf { it.isNotBlank() } ?: return null
+        name to control.attr("value")
+    }
+    if (fields.size < 2 || fields.map { it.first }.distinct().size != fields.size) return null
+    return FeedbackQuestionNavigation(action.toASCIIString(), referrer, fields)
 }
 
 private fun availability(status: String, link: String?, deadlineUnknown: Boolean): SurveyAvailability = when (label(status)) {
@@ -163,7 +191,8 @@ internal object FeedbackHtml {
         return surveys
     }
 
-    fun teacherDetail(doc: Document, listing: SurveyListing): TeacherSurvey? {
+    fun teacherDetail(doc: Document, listing: SurveyListing,
+        onNavigation: (String, FeedbackQuestionNavigation) -> Unit = { _, _ -> }): TeacherSurvey? {
         val types = doc.select("th,td,dt,label,b,strong,div,span,p").mapNotNull { element ->
             val inline = inlineSurveyType.matchEntire(element.ownText().trim())
             if (inline != null) return@mapNotNull inline.groupValues[1].trim()
@@ -176,10 +205,11 @@ internal object FeedbackHtml {
         val type = types.singleOrNull()
         if (type == null && listing.needsDetailType) throw ChangedMarkup()
         if (type != null && !teacherEvaluation(type)) return null
-        return detail(doc, listing.survey)
+        return detail(doc, listing.survey, onNavigation)
     }
 
-    fun detail(doc: Document, survey: TeacherSurvey): TeacherSurvey {
+    fun detail(doc: Document, survey: TeacherSurvey,
+        onNavigation: (String, FeedbackQuestionNavigation) -> Unit = { _, _ -> }): TeacherSurvey {
         val tables = doc.feedbackTables().filter { it.has(teacherNames) && it.has(subjectNames) }
         if (tables.isEmpty()) {
             if (doc.select("p,.empty,.alert,td").any { label(it.text()) in emptyFormsLabels }) {
@@ -188,6 +218,8 @@ internal object FeedbackHtml {
             throw ChangedMarkup()
         }
         val semester = doc.selectFirst(".semester,[data-semester]")?.let { it.attr("data-semester").ifBlank { it.text() } }
+        val forms = doc.select("form").filterIsInstance<FormElement>()
+        val referrer = surveyUri(doc.location())?.toASCIIString()
         val entries = tables.flatMap { table ->
             table.rows.mapNotNull { row ->
                 if (row.size == 1 && label(row.single().text()) in emptyFormsLabels) return@mapNotNull null
@@ -197,7 +229,14 @@ internal object FeedbackHtml {
                 if (teacher.isBlank() || subject.isBlank()) throw ChangedMarkup()
                 val term = table.value(row, semesterNames).ifBlank { semester.orEmpty() }.ifBlank { null }
                 val anchors = row.flatMap { it.select("a[href]") }
-                val answer = surveyLink(anchors, formActions)
+                val hasAnswerLink = anchors.any { label(it.text()) in formActions }
+                val buttons = row.flatMap { it.select("button[type=submit]") }.filter { label(it.text()) in formActions }
+                val answer = if (buttons.isEmpty()) {
+                    try { surveyLink(anchors, formActions) } catch (_: ChangedMarkup) { null }
+                } else null
+                val navigation = if (referrer != null && !hasAnswerLink) {
+                    buttons.singleOrNull()?.let { questionNavigation(it, forms, referrer) }
+                } else null
                 val view = surveyLink(anchors, setOf("view answers", "view feedback"))
                 val state = label(table.value(row, stateNames).ifBlank {
                     row.lastOrNull()?.text().orEmpty()
@@ -209,15 +248,15 @@ internal object FeedbackHtml {
                     "closed", "expired" -> FeedbackStatus.EXPIRED
                     "", "pending", "open", "active", "not answered", "not submitted", "not completed",
                     "incomplete", "answer questions", "answer the questions", "answer survey questions", "give feedback" ->
-                        if (answer == null || (rawDeadline !in missing && deadline == null)) FeedbackStatus.NEEDS_REVIEW
+                        if ((answer == null && navigation == null) || (rawDeadline !in missing && deadline == null)) FeedbackStatus.NEEDS_REVIEW
                         else FeedbackStatus.PENDING
                     else -> FeedbackStatus.NEEDS_REVIEW
                 }
                 val rowId = row.first().parent()?.let { it.attr("data-form-id").ifBlank { it.attr("data-id") } }
                     ?.takeIf { it.isNotBlank() }
-                if (rowId == null && answer == null && view == null && status == FeedbackStatus.PENDING) throw ChangedMarkup()
-                FeedbackEntry(rowId?.let { "id:$it" } ?: answer ?: view ?: "row:" + feedbackDigest(teacher, subject, term.orEmpty()),
-                    teacher, subject, term, answer, status, deadline)
+                val id = rowId?.let { "id:$it" } ?: answer ?: view ?: "row:" + feedbackDigest(teacher, subject, term.orEmpty())
+                if (navigation != null && status == FeedbackStatus.PENDING) onNavigation(id, navigation)
+                FeedbackEntry(id, teacher, subject, term, answer, status, deadline)
             }
         }
         if (entries.isEmpty() && doc.select("td,.empty,.alert").none { label(it.text()) in emptyFormsLabels }) throw ChangedMarkup()
@@ -241,7 +280,20 @@ internal object FeedbackHtml {
         return feedbackDigest("vjec.etlab.app/admission", value)
     }
 
-    fun form(doc: Document): PreparedFeedback? {
+    fun questionPage(doc: Document, navigation: FeedbackQuestionNavigation, entry: FeedbackEntry): PreparedFeedback? {
+        if (surveyUri(doc.location())?.toASCIIString() != navigation.action) return null
+        val teacher = label(entry.teacher)
+        val subject = label(entry.subject)
+        if (teacher.isEmpty() || subject.isEmpty() || doc.select("h3").none {
+                val heading = " ${label(it.text())} "
+                " $teacher " in heading && " $subject " in heading
+            }) return null
+        return parseForm(doc, etlabQuestionList = true)
+    }
+
+    fun form(doc: Document): PreparedFeedback? = parseForm(doc, etlabQuestionList = false)
+
+    private fun parseForm(doc: Document, etlabQuestionList: Boolean): PreparedFeedback? {
         val candidates = doc.select("form").mapNotNull { form ->
             val submits = form.select("button,input[type=submit],input[type=image]").filter {
                 enabled(it) && it.attr("type").lowercase(Locale.ROOT) in setOf("", "submit") &&
@@ -287,7 +339,7 @@ internal object FeedbackHtml {
                 val group = controls.filter {
                     it.tagName() == "input" && it.attr("type").equals("radio", true) && it.attr("name") == name
                 }
-                val question = radioQuestion(form, name, group) ?: return null
+                val question = radioQuestion(form, name, group, etlabQuestionList) ?: return null
                 questions[name] = question
             } else if (tag == "select" && !control.hasAttr("multiple")) {
                 if (name in questions) return null
@@ -297,11 +349,13 @@ internal object FeedbackHtml {
                     control.select("option").none { !it.hasAttr("disabled") && it.attr("value").isEmpty() })
             } else if (tag == "textarea" || tag == "input" && type == "text") {
                 if (name in questions || control.hasAttr("readonly")) return null
-                val title = questionLabel(form, listOf(control), choice = false) ?: return null
+                val listLabel = if (etlabQuestionList) etlabCommentLabel(form, control) else null
+                val title = questionLabel(form, listOf(control), choice = false) ?: listLabel?.text() ?: return null
                 val maxLength = lengthAttribute(control, "maxlength", 4000) ?: return null
                 val minLength = lengthAttribute(control, "minlength", 0) ?: return null
                 if (maxLength < minLength) return null
-                questions[name] = FeedbackQuestion(name, title, FeedbackQuestionType.TEXT, required(control),
+                val isRequired = required(control) || listLabel?.let { it.hasClass("required") || it.text().endsWith("*") } == true
+                questions[name] = FeedbackQuestion(name, title, FeedbackQuestionType.TEXT, isRequired,
                     initial = if (tag == "textarea") control.wholeText() else control.attr("value"),
                     minLength = minLength, maxLength = maxLength)
                 slots += FeedbackSlot.Answer(name)
@@ -373,11 +427,15 @@ internal object FeedbackHtml {
         return words[normalized]
     }
 
-    private fun radioQuestion(form: Element, name: String, group: List<Element>): FeedbackQuestion? {
-        val title = questionLabel(form, group, choice = true) ?: return null
+    private fun radioQuestion(form: Element, name: String, group: List<Element>, etlabQuestionList: Boolean): FeedbackQuestion? {
+        val etlabLabels = if (etlabQuestionList) etlabRadioLabels(form, group) else null
+        val title = etlabLabels?.first ?: questionLabel(form, group, choice = true) ?: return null
+        val optionLabels = etlabLabels?.second ?: group.map { inputLabel(form, it) ?: return null }
+        val etlabScale = etlabLabels != null && optionLabels.map(::label).toSet() == etlabRatingScale.keys
         val options = group.map { radio ->
-            val text = inputLabel(form, radio) ?: return null
-            FeedbackOption(text, if (radio.hasAttr("value")) radio.attr("value") else "on", rating(text))
+            if (radio.hasAttr("value")) radio.attr("value") else "on"
+        }.zip(optionLabels) { value, text ->
+            FeedbackOption(text, value, if (etlabScale) etlabRatingScale[label(text)] else rating(text))
         }
         if (options.size < 2 || options.map { it.value }.distinct().size != options.size ||
             group.count { it.hasAttr("checked") } > 1) return null
@@ -385,6 +443,33 @@ internal object FeedbackHtml {
             initial = group.singleOrNull { it.hasAttr("checked") }?.let {
                 if (it.hasAttr("value")) it.attr("value") else "on"
             }.orEmpty())
+    }
+
+    private val etlabRatingScale = mapOf(
+        "1 poor" to 1, "2 average" to 2, "3 good" to 3, "4 very good" to 4, "5 excellent" to 5
+    )
+
+    private fun etlabListItem(form: Element, control: Element): Element? = control.closest("li")?.takeIf { item ->
+        item.parent()?.normalName() == "ul" && item.parent()?.parent() === form
+    }
+
+    private fun etlabRadioLabels(form: Element, group: List<Element>): Pair<String, List<String>>? {
+        val first = group.first()
+        val item = etlabListItem(form, first) ?: return null
+        val title = item.children().firstOrNull()?.takeIf { it.normalName() == "div" } ?: return null
+        val choices = item.children().getOrNull(1)?.takeIf { it.normalName() == "div" } ?: return null
+        if (item.childrenSize() != 2 || title.text().isBlank() || group.any { it.parent() !== choices }) return null
+        val labels = group.map { radio ->
+            if (radio.nextElementSibling()?.normalName() != "br") return null
+            (radio.nextSibling() as? TextNode)?.text()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        }
+        return title.text() to labels
+    }
+
+    private fun etlabCommentLabel(form: Element, control: Element): Element? {
+        val item = etlabListItem(form, control) ?: return null
+        if (item.select("textarea,input:not([type=hidden]),select").singleOrNull() !== control) return null
+        return item.children().singleOrNull { it.normalName() == "label" && it.text().isNotBlank() }
     }
 
     private fun selectQuestion(form: Element, select: Element, name: String): FeedbackQuestion? {
