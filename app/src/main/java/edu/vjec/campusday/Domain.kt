@@ -90,7 +90,8 @@ data class Snapshot(
     val term: Term = Term(),
     val credits: Map<Int, Double> = emptyMap(),
     val session: Session = Session.NEW,
-    val subjectNames: Map<String, String> = emptyMap()
+    val subjectNames: Map<String, String> = emptyMap(),
+    val timetableSubjectMatches: Map<String, TimetableSubjectMatch> = emptyMap()
 )
 
 @Serializable
@@ -123,11 +124,21 @@ fun Timetable.next(now: ZonedDateTime, term: Term): DatedLesson? {
         }
 }
 
-fun match(subject: Subject, counts: List<SubjectCount>): SubjectCount? {
+fun match(
+    subject: Subject, counts: List<SubjectCount>, overrides: Map<String, TimetableSubjectMatch> = emptyMap()
+): SubjectCount? {
     val code = subject.code?.let(::courseKey)
+    fun byCode(key: String) = counts.filter { it.subject.code?.let(::courseKey) == key }
     if (code != null) {
-        val exact = counts.filter { it.subject.code?.let(::courseKey) == code }
+        val exact = byCode(code)
         if (exact.isNotEmpty()) return exact.singleOrNull()
+    }
+    overrides[timetableSubjectKey(subject)]?.let { override ->
+        byCode(override.attendanceCode).singleOrNull()?.let { return it }
+    }
+    if (code == null) {
+        val tagged = embeddedCourseCodes(subject)
+        if (tagged.isNotEmpty()) return tagged.flatMap(::byCode).singleOrNull()
     }
     val name = subjectNameKey(subject.name)
     if (name.isBlank()) return null
@@ -158,8 +169,11 @@ fun recovery(count: Count, target: Int, lessons: List<DatedLesson>): DatedLesson
 
 data class Scenario(val subject: Subject, val current: Count, val attend: Count, val skip: Count)
 
-fun scenarios(counts: List<SubjectCount>, future: List<DatedLesson>, day: LocalDate, periods: Set<Int>): List<Scenario> =
-    future.groupBy { match(requireNotNull(it.lesson.subject), counts) }.mapNotNull { (entry, lessons) ->
+fun scenarios(
+    counts: List<SubjectCount>, future: List<DatedLesson>, day: LocalDate, periods: Set<Int>,
+    overrides: Map<String, TimetableSubjectMatch> = emptyMap()
+): List<Scenario> =
+    future.groupBy { match(requireNotNull(it.lesson.subject), counts, overrides) }.mapNotNull { (entry, lessons) ->
         entry ?: return@mapNotNull null
         val missed = lessons.count { it.date == day && it.lesson.period in periods }
         if (missed == 0) return@mapNotNull null

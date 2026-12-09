@@ -172,7 +172,7 @@ private fun CampusScreen(state: CampusState, destination: String, navigate: (Str
                     settings -> SettingsScreen(state.snapshot, login, logout, change)
                     destination == "Today" -> TodayScreen(state, now)
                     destination == "Attendance" -> AttendanceScreen(state, now, { navigate("Skip simulator") }, change)
-                    destination == "Skip simulator" -> SimulatorScreen(state.snapshot, now, { navigate("Attendance") })
+                    destination == "Skip simulator" -> SimulatorScreen(state.snapshot, now, change)
                     else -> ResultsScreen(state, change)
                 }
             }

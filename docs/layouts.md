@@ -10,7 +10,7 @@ A lime-accented next-class panel shows the campus start time and class metadata.
 
 ## Attendance
 
-An overall count panel precedes regular subject rows. Each row exposes the exact count and a textual threshold status. Lavender forecast rows show the target and projected recovery period or the reason it is unavailable. Plan a skip opens a dedicated screen. It starts on the next scheduled class day and offers Tomorrow, a date picker, day-part presets and individually selectable periods. Each affected subject shows its current attendance and side-by-side projections for attending and skipping. An unmatched course code can be linked to a named timetable subject from Attendance.
+An overall count panel precedes regular subject rows. Each row exposes the exact count and a textual threshold status. Lavender forecast rows show the target and projected recovery period or the reason it is unavailable. Plan a skip opens a dedicated screen. It starts on the next scheduled class day and offers Tomorrow, a date picker, day-part presets and individually selectable periods. Each affected subject shows its current attendance and side-by-side projections for attending and skipping. An unmatched class can be linked to its attendance subject directly in the simulator. The chosen periods stay selected and the estimate updates when the match is saved.
 
 ## Results
 

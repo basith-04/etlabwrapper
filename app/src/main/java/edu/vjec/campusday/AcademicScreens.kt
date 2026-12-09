@@ -45,7 +45,7 @@ internal fun AttendanceScreen(state: CampusState, now: ZonedDateTime, openSimula
     val future = remember(snapshot, now) { snapshot.future(now, LocalDate.parse(snapshot.term.end)) }
     val schedule = snapshot.timetable?.value
     val complete = snapshot.term.confirmed && schedule?.days?.containsAll((1..5).toList()) == true &&
-        state.issues[Section.TIMETABLE] == null && future.all { match(requireNotNull(it.lesson.subject), data.subjects) != null }
+        state.issues[Section.TIMETABLE] == null && future.all { match(requireNotNull(it.lesson.subject), data.subjects, snapshot.timetableSubjectMatches) != null }
     if (!complete) Body("Forecasts use the available timetable and partial calendar.")
     if (snapshot.history?.value?.through != now.toLocalDate().toString()) Body("Forecasts start tomorrow when today's recorded periods cannot be confirmed.")
     var linking by rememberSaveable { mutableStateOf<String?>(null) }
@@ -67,8 +67,8 @@ internal fun AttendanceScreen(state: CampusState, now: ZonedDateTime, openSimula
                 else -> "Below 75% eligibility"
             }
             Text(status, color = if (entry.count.held != 0 && !entry.count.reaches(75)) AlertInk else Ink)
-            val matching = future.filter { match(requireNotNull(it.lesson.subject), data.subjects) == entry }
-            val mapped = schedule?.lessons?.any { it.subject?.let { subject -> match(subject, data.subjects) } == entry } == true
+            val matching = future.filter { match(requireNotNull(it.lesson.subject), data.subjects, snapshot.timetableSubjectMatches) == entry }
+            val mapped = schedule?.lessons?.any { it.subject?.let { subject -> match(subject, data.subjects, snapshot.timetableSubjectMatches) } == entry } == true
             entry.subject.code?.let { code ->
                 if ((!mapped && schedule != null) || courseKey(code) in snapshot.subjectNames) {
                     TextButton({ linking = code }) { Text(if (mapped) "Edit timetable match" else "Match to timetable") }
@@ -95,7 +95,7 @@ internal fun AttendanceScreen(state: CampusState, now: ZonedDateTime, openSimula
         val existing = snapshot.subjectNames[courseKey(code)]
         val names = schedule?.lessons.orEmpty().mapNotNull { it.subject }.distinctBy { subjectNameKey(it.name) }
             .filter { subject ->
-                val owner = match(subject, data.subjects)
+                val owner = match(subject, data.subjects, snapshot.timetableSubjectMatches)
                 owner == null || owner.subject.code?.let(::courseKey) == courseKey(code)
             }.sortedBy { it.name }
         AlertDialog(onDismissRequest = { linking = null }, title = { Text("Match $code to a subject") },
@@ -117,7 +117,7 @@ internal fun AttendanceScreen(state: CampusState, now: ZonedDateTime, openSimula
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, showAttendance: () -> Unit) {
+internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, change: ((Snapshot) -> Snapshot) -> Unit) {
     if (snapshot.attendance == null || snapshot.timetable == null) {
         Panel { Body("Sync your timetable and attendance to run a simulation.") }
         return
@@ -133,8 +133,14 @@ internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, showAttenda
     val onDate = future.filter { it.date == date }
     val eligible = onDate.map { it.lesson.period }
     val selectedPeriods = skipped.intersect(eligible.toSet())
-    val predictions = scenarios(counts, future, date, selectedPeriods)
-    val unmatched = onDate.filter { it.lesson.period in selectedPeriods && match(requireNotNull(it.lesson.subject), counts) == null }
+    val overrides = snapshot.timetableSubjectMatches
+    val predictions = scenarios(counts, future, date, selectedPeriods, overrides)
+    val selectedClasses = onDate.filter { it.lesson.period in selectedPeriods }
+        .groupBy { timetableSubjectKey(requireNotNull(it.lesson.subject)) }
+    val unmatched = selectedClasses.filterValues { periods ->
+        match(requireNotNull(periods.first().lesson.subject), counts, overrides) == null
+    }
+    var linking by rememberSaveable(date) { mutableStateOf<String?>(null) }
     Panel {
         Title(date.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMM", java.util.Locale.ENGLISH)))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -166,7 +172,7 @@ internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, showAttenda
                 val lesson = dated.lesson
                 val subject = requireNotNull(lesson.subject)
                 val checked = lesson.period in selectedPeriods
-                val name = match(subject, counts)?.subject?.name ?: subject.name
+                val name = match(subject, counts, overrides)?.subject?.name ?: subject.name
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(checked, role = Role.Checkbox) { value ->
                     skipped = if (value) skipped + lesson.period else skipped - lesson.period
                 }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -191,9 +197,21 @@ internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, showAttenda
             Body("Assumes you attend all other scheduled periods through this date.")
             if (!snapshot.term.confirmed) Body("Estimate based on the available teaching calendar.")
             if (unmatched.isNotEmpty()) {
-                Text(if (unmatched.size == 1) "One selected period needs a subject match."
-                    else "${unmatched.size} selected periods need subject matches.", color = AlertInk)
-                TextButton(showAttendance) { Text("Match subjects in Attendance") }
+                Body("Choose the attendance subject for each class below to include it in the estimate.")
+                for ((key, periods) in unmatched) {
+                    val name = requireNotNull(periods.first().lesson.subject).name
+                    HorizontalDivider(color = Line)
+                    Text(name, fontWeight = FontWeight.Medium)
+                    Body(periods.joinToString(" · ") { "Period ${it.lesson.period}" })
+                    OutlinedButton({ linking = key }) { Text("Choose attendance subject") }
+                }
+            }
+            for ((key, periods) in selectedClasses) {
+                if (key in overrides && key !in unmatched) {
+                    val first = requireNotNull(periods.first().lesson.subject)
+                    val label = match(first, counts, overrides)?.subject?.name ?: first.name
+                    TextButton({ linking = key }) { Text("Edit match for $label") }
+                }
             }
         }
         for (scenario in predictions) {
@@ -222,6 +240,41 @@ internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, showAttenda
         }
     } else if (eligible.isNotEmpty()) {
         Body("Select periods to compare attending and skipping.")
+    }
+    val pendingPeriods = linking?.let(selectedClasses::get)
+    if (pendingPeriods != null) {
+        val subject = requireNotNull(pendingPeriods.first().lesson.subject)
+        AlertDialog(onDismissRequest = { linking = null }, title = { Text("Choose attendance subject") },
+            text = {
+                Column(Modifier.heightIn(max = 330.dp).verticalScroll(rememberScrollState())) {
+                    Body("Which attendance subject is ${subject.name}? This choice will be remembered.")
+                    if (timetableSubjectKey(subject) in overrides) TextButton({
+                        change { it.withTimetableSubjectMatch(subject, null) }
+                        linking = null
+                    }) { Text("Remove saved match") }
+                    for (entry in counts.sortedBy { it.subject.name }) {
+                        val code = entry.subject.code ?: continue
+                        val name = entry.subject.name
+                        TextButton({
+                            change { it.withTimetableSubjectMatch(subject, code) }
+                            linking = null
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(name)
+                                if (courseKey(name) != courseKey(code)) Body(code)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton({ linking = null }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton({
+                    val periods = pendingPeriods.map { it.lesson.period }.toSet()
+                    skipped = skipped.filterNot { it in periods }
+                    linking = null
+                }) { Text("Unselect periods") }
+            })
     }
     if (picker) {
         DateChooser(date, { picker = false }, { selected = it.toString() }) {

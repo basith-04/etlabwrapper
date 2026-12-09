@@ -41,4 +41,33 @@ class SubjectNamesTest {
         assertEquals(named, named.withSubjectName(code, "My Elective"))
         assertTrue(establishedLogin().subjectNames.isEmpty())
     }
+
+    @Test fun portalDeliveryDecorationsAndEmbeddedCodesResolveWithoutGuessing() {
+        val compilers = SubjectCount(Subject("Compiler Design", code), Count(11, 15))
+        val lab = SubjectCount(Subject("Systems Lab", "PCCSL607"), Count(9, 10))
+        val counts = listOf(compilers, lab)
+        assertEquals(compilers, match(Subject("Compiler Design [Theory] - Instructor A"), counts))
+        assertEquals(compilers, match(Subject("Compiler Design – Theory: Instructor A"), counts))
+        assertEquals(lab, match(Subject("Abbreviated course name [PCCSL607]"), counts))
+        assertNull(match(Subject("Compiler Design Lab [Unlisted999]"), counts))
+        assertNull(match(Subject("Compiler Design [PCCST601] [PCCSL607]"), counts))
+    }
+
+    @Test fun manualMatchKeepsSelectionsAndUseOfPublishedName() {
+        val raw = Subject("CD Lecture")
+        val count = SubjectCount(Subject(code, code), Count(11, 15))
+        val original = Snapshot(attendance = Saved(Attendance(listOf(count)), 1))
+        val updated = original.withTimetableSubjectMatch(raw, code)
+        val counts = updated.attendanceSubjects()
+        assertEquals("Compiler Design", counts.single().subject.name)
+        assertEquals(original.attendance, updated.attendance)
+        val lessons = listOf(DatedLesson(next, Lesson(1, raw)), DatedLesson(next, Lesson(2, raw)))
+        val periods = setOf(1)
+        assertTrue(scenarios(counts, lessons, next, periods).isEmpty())
+        val scenario = scenarios(counts, lessons, next, periods, updated.timetableSubjectMatches).single()
+        assertEquals(Count(13, 17), scenario.attend)
+        assertEquals(Count(12, 17), scenario.skip)
+        assertTrue(establishedLogin().timetableSubjectMatches.isEmpty())
+    }
+
 }
