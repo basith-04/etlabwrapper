@@ -15,6 +15,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.URI
+import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicLong
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -48,11 +50,25 @@ fun portalUri(value: String): URI? = runCatching { URI(value) }.getOrNull()?.tak
 
 fun loginPath(path: String) = path.trimEnd('/').substringBeforeLast(".html").endsWith("/login", true)
 
-private class PortalClient(private val userAgent: String) {
-    fun get(route: String): Pair<String, String> {
+internal class PortalClient(private val userAgent: String) {
+    fun get(route: String) = request(route)
+    fun surveyPage(route: String) = request(route, surveyOnly = true).let { (html, url) -> PortalHtml.document(html, url) }
+
+    fun submitFeedback(form: PreparedFeedback, answers: Map<String, String>) {
+        if (surveyUri(form.action) == null || surveyUri(form.referrer) == null) throw ChangedMarkup()
+        val payload = form.payload(answers).joinToString("&") { (name, value) ->
+            URLEncoder.encode(name, "UTF-8") + "=" + URLEncoder.encode(value, "UTF-8")
+        }.toByteArray(Charsets.UTF_8)
+        request(form.action, surveyOnly = true, formBody = payload, referrer = form.referrer)
+    }
+
+    private fun request(route: String, surveyOnly: Boolean = false, formBody: ByteArray? = null,
+        referrer: String? = null): Pair<String, String> {
         var uri = portalUri(if (route.startsWith('/')) portalOrigin + route else route) ?: throw ChangedMarkup()
+        var posting = formBody != null
         repeat(8) {
             if (loginPath(uri.path.orEmpty())) throw ExpiredSession()
+            if (surveyOnly && surveyUri(uri.toString()) == null) throw ChangedMarkup()
             val cookies = CookieManager.getInstance()
             val connection = uri.toURL().openConnection() as HttpsURLConnection
             try {
@@ -64,12 +80,24 @@ private class PortalClient(private val userAgent: String) {
                 connection.setRequestProperty("Accept", "text/html,application/xhtml+xml")
                 connection.setRequestProperty("Cache-Control", "no-store")
                 cookies.getCookie(uri.toString())?.let { connection.setRequestProperty("Cookie", it) }
+                if (posting) {
+                    val body = requireNotNull(formBody)
+                    connection.requestMethod = "POST"
+                    connection.doOutput = true
+                    connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                    connection.setRequestProperty("Origin", portalOrigin)
+                    connection.setRequestProperty("Referer", requireNotNull(referrer))
+                    connection.setFixedLengthStreamingMode(body.size)
+                    connection.outputStream.use { it.write(body) }
+                }
                 val code = connection.responseCode
                 if (code == 401) throw ExpiredSession()
                 if (code in setOf(301, 302, 303, 307, 308)) {
                     val location = connection.getHeaderField("Location") ?: throw ChangedMarkup()
                     val target = portalUri(uri.resolve(location).toString()) ?: throw ChangedMarkup()
                     storeCookies(connection, cookies, uri)
+                    if (posting && code !in setOf(301, 302, 303)) throw ChangedMarkup()
+                    posting = false
                     uri = target
                 } else {
                     if (code != 200) throw PortalUnavailable()
@@ -184,6 +212,10 @@ class CampusRepository(private val app: CampusApp) {
     private val client = PortalClient(android.webkit.WebSettings.getDefaultUserAgent(app))
     private val lock = Mutex(locked = true)
     private val current = MutableStateFlow(CampusState())
+    private val accountEpoch = AtomicLong()
+    internal val feedback = FeedbackCoordinator(this, EtlabFeedbackPortal(client), scope) {
+        app.updates.state.value.screen == UpdateScreen.ALLOWED
+    }
     val state = current.asStateFlow()
     private var loginOpen = false
 
@@ -210,25 +242,42 @@ class CampusRepository(private val app: CampusApp) {
         }
     }
 
-    suspend fun beginLogin() = lock.withLock {
-        loginOpen = true
-        try {
-            val previous = current.value.snapshot
-            if (previous.session == Session.ACTIVE) commit(previous.expired())
-            clearBrowser()
-        } catch (failure: Exception) {
-            loginOpen = false
-            throw failure
+    suspend fun beginLogin() {
+        accountEpoch.incrementAndGet()
+        feedback.accountChanging()
+        lock.withLock {
+            loginOpen = true
+            try {
+                val previous = current.value.snapshot
+                if (previous.session == Session.ACTIVE) commit(previous.expired())
+                clearBrowser()
+            } catch (failure: Exception) {
+                loginOpen = false
+                throw failure
+            }
         }
     }
 
     suspend fun finishLogin(): Boolean = withContext(Dispatchers.IO) {
         lock.withLock {
             if (!loginOpen) return@withLock false
+            val epoch = accountEpoch.get()
             try {
                 val (_, finalUrl) = client.get(timetablePath)
                 if (portalUri(finalUrl)?.path?.trimEnd('/') != timetablePath) return@withLock false
-                val fresh = establishedLogin()
+                val account = try {
+                    val page = client.page(attendancePath)
+                    val regular = PortalHtml.regularLink(page)?.let(client::page) ?: page
+                    FeedbackHtml.accountKey(regular)
+                } catch (_: ExpiredSession) {
+                    return@withLock false
+                } catch (_: IOException) {
+                    null
+                } catch (_: ChangedMarkup) {
+                    null
+                }
+                if (accountEpoch.get() != epoch) return@withLock false
+                val fresh = feedbackAfterLogin(current.value.snapshot, account)
                 commit(fresh)
                 CookieManager.getInstance().flush()
                 current.value = CampusState(fresh)
@@ -250,6 +299,8 @@ class CampusRepository(private val app: CampusApp) {
     }
 
     fun signOut() {
+        accountEpoch.incrementAndGet()
+        feedback.accountChanging()
         scope.launch {
             lock.withLock {
                 loginOpen = false
@@ -260,6 +311,47 @@ class CampusRepository(private val app: CampusApp) {
                 }
             }
         }
+    }
+
+    internal fun feedbackEpoch() = accountEpoch.get()
+
+    internal inner class FeedbackAccount(private val epoch: Long) {
+        val data get() = current.value.snapshot.feedback
+
+        fun ensureCurrent() {
+            if (epoch != accountEpoch.get()) throw FeedbackAccountChanged()
+        }
+
+        fun save(data: FeedbackData) {
+            ensureCurrent()
+            try {
+                commit(current.value.snapshot.copy(feedback = data))
+            } catch (_: Exception) {
+                throw FeedbackStorageFailure()
+            }
+        }
+    }
+
+    internal suspend fun <T> withFeedbackAccount(
+        epoch: Long, online: Boolean = true, operation: suspend FeedbackAccount.() -> T
+    ): T = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val account = FeedbackAccount(epoch)
+            account.ensureCurrent()
+            val session = current.value.snapshot.session
+            if (loginOpen || session == Session.NEW || (online && session != Session.ACTIVE)) throw ExpiredSession()
+            try {
+                account.operation()
+            } catch (expired: ExpiredSession) {
+                expireSession()
+                throw expired
+            }
+        }
+    }
+
+    private fun expireSession() {
+        val expired = current.value.snapshot.expired()
+        try { commit(expired) } catch (_: Exception) { current.value = current.value.copy(snapshot = expired) }
     }
 
     private suspend fun clearBrowser() = withContext(Dispatchers.Main.immediate) {
@@ -292,7 +384,9 @@ class CampusRepository(private val app: CampusApp) {
                     val page = landing.getOrThrow()
                     val regular = PortalHtml.regularLink(page)
                     report = regular?.let(client::page) ?: page
-                    it.copy(attendance = saved(PortalHtml.attendance(requireNotNull(report), regular != null)))
+                    val pageReport = requireNotNull(report)
+                    val updated = it.copy(attendance = saved(PortalHtml.attendance(pageReport, regular != null)))
+                    if (it.surveyAccountKey == null) bindFeedbackAccount(updated, FeedbackHtml.accountKey(pageReport)) else updated
                 }
                 section(Section.HISTORY) {
                     val page = landing.getOrThrow()
@@ -309,8 +403,7 @@ class CampusRepository(private val app: CampusApp) {
                 }
                 CookieManager.getInstance().flush()
             } catch (_: ExpiredSession) {
-                val expired = current.value.snapshot.expired()
-                try { commit(expired) } catch (_: Exception) { current.value = current.value.copy(snapshot = expired) }
+                expireSession()
             }
         } finally {
             current.value = current.value.copy(refreshing = false)

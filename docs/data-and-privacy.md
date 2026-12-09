@@ -19,3 +19,7 @@ Forecast inputs combine dated recorded periods with the regular totals and a loc
 - [Electrical and Electronics Engineering curriculum](https://vjec.ac.in/public/files/EEE_VJEC.pdf)
 - [Electronics and Communication Engineering curriculum](https://vjec.ac.in/public/files/ECE_VJEC.pdf)
 - [Civil Engineering curriculum](https://vjec.ac.in/public/files/CE.pdf)
+
+## Teacher feedback
+
+Feedback uses the current ETLab session and the official survey's form values and session fields. The encrypted snapshot keeps the rating preference, drafts, and submission journal. A verified admission identity links feedback across a renewed session. A snapshot without verified identity stays isolated. Sign-out clears local feedback. The app keeps authenticated HTML and hidden form values in memory and sends feedback only to ETLab.

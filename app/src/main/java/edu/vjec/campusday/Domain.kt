@@ -91,7 +91,10 @@ data class Snapshot(
     val credits: Map<Int, Double> = emptyMap(),
     val session: Session = Session.NEW,
     val subjectNames: Map<String, String> = emptyMap(),
-    val timetableSubjectMatches: Map<String, TimetableSubjectMatch> = emptyMap()
+    val timetableSubjectMatches: Map<String, TimetableSubjectMatch> = emptyMap(),
+    val surveyAccountKey: String? = null,
+    val feedback: FeedbackData = FeedbackData(),
+    val retainedFeedback: RetainedFeedback? = null
 )
 
 @Serializable
