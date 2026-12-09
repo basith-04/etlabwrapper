@@ -2,7 +2,7 @@
 
 ## Shared screen
 
-Campus Day wordmark, refresh and Settings actions, a large destination heading, and a scrolling content area. Insets protect the system bars. A dark inset bar labels Today, Attendance, and Results. Status text is section-specific and includes the last successful sync time. First load shows progress. A verified empty state explains what was absent. Offline, format-change and expiry states keep readable cached content with a recovery action.
+Campus Day wordmark, refresh and More actions, a large destination heading, and a scrolling content area. Insets protect the system bars. A dark inset bar labels Today, Attendance, and Results. Status text is section-specific and includes the last successful sync time. First load shows progress. A verified empty state explains what was absent. Offline, format-change and expiry states keep readable cached content with a recovery action.
 
 ## Today
 
@@ -15,6 +15,14 @@ An overall count panel precedes regular subject rows. Each row exposes the exact
 ## Results
 
 A restrained published-CGPA panel precedes expandable semester rows with SGPA, credits and grades. A separate lavender planner holds the target, registration credit fields, semester sliders, running CGPA, and three goal answers. Unknown weights prevent exact projections. An impossible goal shows the maximum for its timeframe.
+
+## More and teacher feedback
+
+More opens a dropdown with Surveys & feedback and Settings. The main tabs remain Today, Attendance, and Results. Today includes a compact feedback card while the survey has unfinished forms and shows the last checked time.
+
+The survey list shows status, due date, and progress. Survey detail lists each teacher with the subject and semester. Quick submit pairs 1–5 rating chips with Check forms and a submission button naming the rating and exact count. Needs review lists excluded forms and the reason. While submitting, the same screen shows confirmed progress and a Stop batch action.
+
+The individual form shows ETLab’s original questions and labels. An optional apply-all control fills compatible rating questions. Required-answer errors appear beside the corresponding inputs. The official form opens inside a secure ETLab view and Campus Day refreshes status on return.
 
 ## Settings and sign-in
 

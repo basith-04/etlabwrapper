@@ -20,7 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
     private val signIn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         signInOpen = false
         if (result.resultCode == RESULT_OK && updates.state.value.screen == UpdateScreen.ALLOWED) {
+            repository.feedback.refresh()
             repository.scope.launch { repository.refresh() }
         }
     }
@@ -112,7 +113,8 @@ class MainActivity : ComponentActivity() {
                                 signIn.launch(Intent(this, SignInActivity::class.java))
                             }
                         },
-                        logout = repository::signOut, change = repository::change)
+                        logout = repository::signOut, change = repository::change,
+                        feedback = repository.feedback, officialSurvey = ::openOfficialSurvey)
                 } else {
                     UpdateGateScreen(update, ::openUpdateInBrowser, updates::check, ::finishAffinity)
                 }
@@ -123,6 +125,22 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         updates.check()
+        repository.feedback.foreground(true)
+        if (updates.state.value.screen == UpdateScreen.ALLOWED &&
+            repository.state.value.snapshot.session == Session.ACTIVE) {
+            repository.feedback.refresh()
+        }
+    }
+
+    override fun onPause() {
+        repository.feedback.foreground(false)
+        super.onPause()
+    }
+
+    private fun openOfficialSurvey(link: String) {
+        if (surveyUri(link) == null || updates.state.value.screen != UpdateScreen.ALLOWED ||
+            repository.state.value.snapshot.session != Session.ACTIVE) return
+        startActivity(Intent(this, OfficialSurveyActivity::class.java).putExtra("survey_link", link))
     }
 
     private fun openUpdateInBrowser(): Boolean {
@@ -154,10 +172,35 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun CampusScreen(state: CampusState, destination: String, navigate: (String) -> Unit, refresh: () -> Unit,
-    login: () -> Unit, logout: () -> Unit, change: ((Snapshot) -> Snapshot) -> Unit) {
+    login: () -> Unit, logout: () -> Unit, change: ((Snapshot) -> Snapshot) -> Unit,
+    feedback: FeedbackCoordinator, officialSurvey: (String) -> Unit) {
     var settings by rememberSaveable { mutableStateOf(false) }
-    BackHandler(settings || destination != "Today") {
-        if (settings) settings = false else navigate(if (destination == "Skip simulator") "Attendance" else "Today")
+    var more by remember { mutableStateOf(false) }
+    var route by remember(state.snapshot.surveyAccountKey, state.snapshot.session == Session.NEW) {
+        mutableStateOf<FeedbackRoute?>(null)
+    }
+    val feedbackUi by feedback.ui.collectAsState()
+    val feedbackData = state.snapshot.feedback
+    fun back() {
+        val screen = route
+        when {
+            settings -> settings = false
+            screen is FeedbackRoute.Form -> {
+                feedback.stop()
+                feedback.closeForm()
+                route = FeedbackRoute.Survey(screen.survey)
+            }
+            screen is FeedbackRoute.Survey -> {
+                feedback.stop()
+                route = FeedbackRoute.List
+            }
+            screen != null -> route = null
+            else -> navigate(if (destination == "Skip simulator") "Attendance" else "Today")
+        }
+    }
+    BackHandler(settings || route != null || destination != "Today", onBack = ::back)
+    LaunchedEffect(state.snapshot.session) {
+        if (state.snapshot.session == Session.ACTIVE) feedback.refresh()
     }
     var now by remember { mutableStateOf(campusNow()) }
     LaunchedEffect(Unit) {
@@ -173,10 +216,15 @@ private fun CampusScreen(state: CampusState, destination: String, navigate: (Str
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("Today" to Icons.Default.DateRange, "Attendance" to Icons.AutoMirrored.Filled.List, "Results" to Icons.Default.Star)
                     .forEach { (label, icon) ->
-                        val selected = destination == label || (label == "Attendance" && destination == "Skip simulator")
+                        val selected = route == null && (destination == label || (label == "Attendance" && destination == "Skip simulator"))
                         Column(Modifier.weight(1f).heightIn(min = 56.dp)
                             .background(if (selected) Lime else Color.Transparent, RoundedCornerShape(20.dp))
-                            .clickable(role = Role.Tab) { navigate(label) }.padding(6.dp),
+                            .clickable(role = Role.Tab) {
+                                feedback.stop()
+                                feedback.closeForm()
+                                route = null
+                                navigate(label)
+                            }.padding(6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             val tint = if (selected) Ink else Color.White
                             Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
@@ -186,22 +234,54 @@ private fun CampusScreen(state: CampusState, destination: String, navigate: (Str
             }
         }
     }) { padding ->
-        key(settings, destination) {
+        key(settings, destination, route) {
             Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (!settings && destination == "Skip simulator") {
+                    if (!settings && route != null) {
+                        TextButton(::back, Modifier.weight(1f)) {
+                            Text(if (route is FeedbackRoute.Form) "‹ Survey" else if (route is FeedbackRoute.Survey) "‹ Surveys" else "‹ Campus Day")
+                        }
+                    } else if (!settings && destination == "Skip simulator") {
                         TextButton({ navigate("Attendance") }, Modifier.weight(1f)) { Text("‹ Attendance") }
                     } else Text("Campus Day", Modifier.weight(1f), fontWeight = FontWeight.Bold)
                     if (settings) TextButton({ settings = false }) { Text("Done") }
                     else {
-                        IconButton(refresh, enabled = !state.refreshing && state.snapshot.session == Session.ACTIVE) {
+                        IconButton({
+                            if (route == null) refresh()
+                            feedback.refresh()
+                        }, enabled = !state.refreshing && !feedbackUi.submitting && !feedbackUi.loading &&
+                            state.snapshot.session == Session.ACTIVE) {
                             Icon(Icons.Default.Refresh, "Refresh ETLab")
                         }
-                        IconButton({ settings = true }) { Icon(Icons.Default.Settings, "Settings") }
+                        Box {
+                            IconButton({ more = true }) { Icon(Icons.Default.MoreVert, "More") }
+                            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                DropdownMenuItem(text = { Text("Surveys & feedback") }, onClick = {
+                                    more = false
+                                    feedback.stop()
+                                    feedback.closeForm()
+                                    route = FeedbackRoute.List
+                                    if (state.snapshot.session == Session.ACTIVE) feedback.refresh()
+                                })
+                                DropdownMenuItem(text = { Text("Settings") }, onClick = {
+                                    more = false
+                                    feedback.stop()
+                                    settings = true
+                                })
+                            }
+                        }
                     }
                 }
-                Text(if (settings) "Settings" else destination, style = MaterialTheme.typography.headlineLarge)
+                val feedbackRoute = route
+                val heading = when {
+                    settings -> "Settings"
+                    feedbackRoute == FeedbackRoute.List -> "Surveys & feedback"
+                    feedbackRoute is FeedbackRoute.Survey -> "Teacher feedback"
+                    feedbackRoute is FeedbackRoute.Form -> "Rate a teacher"
+                    else -> destination
+                }
+                Text(heading, style = MaterialTheme.typography.headlineLarge)
                 if (state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (!settings && state.snapshot.session != Session.ACTIVE) Panel {
                     Title(if (state.snapshot.session == Session.EXPIRED) "ETLab session expired" else "Connect ETLab")
@@ -211,7 +291,32 @@ private fun CampusScreen(state: CampusState, destination: String, navigate: (Str
                 }
                 when {
                     settings -> SettingsScreen(state.snapshot, login, logout, change)
-                    destination == "Today" -> TodayScreen(state, now)
+                    feedbackRoute == FeedbackRoute.List -> FeedbackListScreen(
+                        feedbackData, feedbackUi, now.toInstant().toEpochMilli(), state.snapshot.session,
+                        feedback::refresh, officialSurvey
+                    ) { survey ->
+                        route = FeedbackRoute.Survey(survey.id)
+                        if (state.snapshot.session == Session.ACTIVE) feedback.check(survey.id)
+                    }
+                    feedbackRoute is FeedbackRoute.Survey -> FeedbackSurveyScreen(
+                        feedbackRoute.id, feedbackData, feedbackUi, now.toInstant().toEpochMilli(), state.snapshot.session,
+                        feedback, officialSurvey
+                    ) { entry ->
+                        route = FeedbackRoute.Form(feedbackRoute.id, entry)
+                        feedback.open(feedbackRoute.id, entry)
+                    }
+                    feedbackRoute is FeedbackRoute.Form -> FeedbackFormScreen(
+                        feedbackRoute, feedbackData, feedbackUi, state.snapshot.session,
+                        now.toInstant().toEpochMilli(), feedback, officialSurvey
+                    )
+                    destination == "Today" -> {
+                        val survey = feedbackData.shortcut(now.toInstant().toEpochMilli())
+                        if (survey != null) TodayFeedbackCard(survey, feedbackData.checkedAt, now.toInstant().toEpochMilli()) {
+                            route = FeedbackRoute.Survey(survey.id)
+                            if (state.snapshot.session == Session.ACTIVE) feedback.check(survey.id)
+                        }
+                        TodayScreen(state, now)
+                    }
                     destination == "Attendance" -> AttendanceScreen(state, now, { navigate("Skip simulator") }, change)
                     destination == "Skip simulator" -> SimulatorScreen(state.snapshot, now, change)
                     else -> ResultsScreen(state, change)

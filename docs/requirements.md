@@ -1,6 +1,6 @@
 # Campus Day requirements
 
-Campus Day is a read-only Android 12+ pilot for Vimal Jyothi Engineering College CSE. It opens on Today and follows the signed-in ETLab account across all four divisions. Attendance and Results complete the labeled bottom navigation. Settings is secondary.
+Campus Day is an Android 12+ pilot for Vimal Jyothi Engineering College CSE. It opens on Today and follows the signed-in ETLab account across all four divisions. Attendance and Results complete the labeled bottom navigation. More contains Surveys & feedback and Settings.
 
 ## Acceptance criteria
 
@@ -11,6 +11,14 @@ Campus Day is a read-only Android 12+ pilot for Vimal Jyothi Engineering College
 - Results show the latest genuine regular result per semester, the highest published cumulative result, and expandable subject grades. The planner uses registered credit weights and shows the immediate, remaining average, and next-with-other-sliders goal answers with caps and estimate labels.
 - A combined launcher widget shows the next class and the overall attendance percentage. The two areas open Today and Attendance respectively. It updates at class boundaries as Android permits and clears personal state after sign-out.
 - Android stores only necessary account data locally. Sections update independently and keep their last validated values on failure. Expiry offers official sign-in and preserves the prior snapshot until the account boundary is established.
+
+## Teacher feedback
+
+- Today shows an active teacher survey with unfinished feedback, the known count and deadline, and the time ETLab confirmed its status. Completion and expiry remove the shortcut.
+- Surveys & feedback follows the student's official ETLab links and identifies each teacher-and-subject assignment independently.
+- Quick submit starts with an unset, account-scoped rating. It shows the checked eligible count before an explicit submit action. Required written answers, unsupported fields, modified drafts, and uncertain submissions need review.
+- Individual feedback renders the supported original questions and options, supports filling compatible ratings, and validates required fields. The official ETLab form handles unsupported markup.
+- Both flows submit only after a student action. Bulk requests run sequentially in the foreground. A refresh confirms each outcome. An unresolved request stays in the local journal until ETLab confirms its status. Stopping or changing accounts prevents new requests from that batch.
 
 ## Pilot calendar
 

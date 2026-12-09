@@ -8,4 +8,7 @@
     <string name="login_unconfirmed">ETLab did not confirm a student session. Try signing in again.</string>
     <string name="login_private_failure">Campus Day could not prepare private sign-in.</string>
     <string name="widget_overall_label">Overall attendance</string>
+    <string name="feedback_return">Back to Campus Day</string>
+    <string name="feedback_official">Official ETLab feedback · vjec.etlab.app</string>
+    <string name="feedback_network">ETLab could not be reached. Go back and try again.</string>
 </resources>
