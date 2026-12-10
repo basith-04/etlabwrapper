@@ -51,7 +51,10 @@ data class PeriodRecord(
 data class Attendance(val subjects: List<SubjectCount>, val overall: Count? = null)
 
 @Serializable
-data class History(val periods: List<PeriodRecord>, val through: String? = null)
+data class PeriodGridCoverage(val dates: Set<String>, val periods: Set<Int>)
+
+@Serializable
+data class History(val periods: List<PeriodRecord>, val through: String? = null, val grid: PeriodGridCoverage? = null)
 
 @Serializable
 data class Grade(val subject: Subject, val grade: String)
@@ -151,20 +154,53 @@ fun match(
     }
 }
 
+internal fun Snapshot.hasTodayAttendanceBaseline(today: LocalDate): Boolean {
+    val totals = attendance ?: return false
+    val periods = history ?: return false
+    if (periods.at < totals.at) return false
+    val grid = periods.value.grid ?: return periods.value.through == today.toString()
+    if (today.toString() !in grid.dates) return false
+    return timetable?.value?.on(today, term).orEmpty().all {
+        it.subject == null || it.period !in bells || it.period in grid.periods
+    }
+}
+
+internal fun Snapshot.remainingToday(now: ZonedDateTime): List<Lesson> {
+    val campusTime = now.withZoneSameInstant(campusZone)
+    val today = campusTime.toLocalDate()
+    val recorded = history?.value?.periods.orEmpty().filter { it.date == today.toString() }.map { it.period }.toSet()
+    return timetable?.value?.on(today, term).orEmpty().filter { lesson ->
+        lesson.subject != null && lesson.period !in recorded &&
+            bells[lesson.period]?.start?.isAfter(campusTime.toLocalTime()) == true
+    }
+}
+
 fun Snapshot.future(now: ZonedDateTime, through: LocalDate): List<DatedLesson> {
     val schedule = timetable?.value ?: return emptyList()
-    val today = now.toLocalDate()
-    val historyData = history?.value
-    val recorded = historyData?.periods.orEmpty().map { it.date to it.period }.toSet()
-    val sameDayCovered = historyData?.through == today.toString() && history.at >= (attendance?.at ?: 0)
-    val start = maxOf(if (sameDayCovered) today else today.plusDays(1), LocalDate.parse(term.start))
+    val today = now.withZoneSameInstant(campusZone).toLocalDate()
+    val recorded = history?.value?.periods.orEmpty().map { it.date to it.period }.toSet()
+    val start = maxOf(today.plusDays(1), LocalDate.parse(term.start))
     val end = minOf(through, LocalDate.parse(term.end))
-    return generateSequence(start) { it.plusDays(1) }.takeWhile { it <= end }
+    val todayLessons = if (today <= end && hasTodayAttendanceBaseline(today)) {
+        remainingToday(now).map { DatedLesson(today, it) }
+    } else emptyList()
+    return todayLessons + generateSequence(start) { it.plusDays(1) }.takeWhile { it <= end }
         .flatMap { date -> schedule.on(date, term).asSequence().map { DatedLesson(date, it) } }
         .filter { (date, lesson) ->
-            lesson.subject != null && (date.toString() to lesson.period) !in recorded &&
-                (date > today || bells[lesson.period]?.start?.isAfter(now.toLocalTime()) == true)
+            lesson.subject != null && (date.toString() to lesson.period) !in recorded
         }.toList()
+}
+
+internal fun Snapshot.defaultSimulationDate(now: ZonedDateTime): LocalDate {
+    val today = now.withZoneSameInstant(campusZone).toLocalDate()
+    return if (hasTodayAttendanceBaseline(today) && remainingToday(now).isNotEmpty()) today
+        else nextSimulatableDay(now) ?: today.plusDays(1)
+}
+
+internal fun skipPresets(today: Boolean, periods: List<Int>): List<Pair<String, List<Int>>> {
+    val full = if (today) listOf("Next class" to periods.take(1), "Remaining classes" to periods)
+        else listOf("All day" to periods)
+    return full + listOf("Morning" to periods.filter { it in 1..3 }, "Afternoon" to periods.filter { it in 4..6 })
 }
 
 fun recovery(count: Count, target: Int, lessons: List<DatedLesson>): DatedLesson? =

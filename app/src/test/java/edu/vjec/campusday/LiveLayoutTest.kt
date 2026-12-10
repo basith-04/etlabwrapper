@@ -61,10 +61,12 @@ class LiveLayoutTest {
                     <td class="cell-absent"><a>Systems<span>Processes</span></a></td>
                     <td class="cell-na"><a></a></td></tr>
                 <tr><th>7<small>th</small></th><td colspan="3">Holiday</td></tr>
+                <tr><th>9<small>th</small></th><td></td><td></td><td></td></tr>
                 <tfoot><tr><td colspan="4">Attendance legend</td></tr></tfoot>
             </table>
         """.trimIndent()))
-        assertEquals("2027-02-08", history.through)
+        assertEquals("2027-02-09", history.through)
+        assertEquals(PeriodGridCoverage(setOf("2027-02-08", "2027-02-09"), setOf(1, 2, 7)), history.grid)
         assertEquals(listOf(true, false), history.periods.map { it.present })
         assertEquals("Processes", history.periods.last().topic)
     }

@@ -108,4 +108,5 @@ internal fun Snapshot.withSubjectName(code: String, name: String?): Snapshot {
 }
 
 internal fun Snapshot.nextSimulatableDay(now: java.time.ZonedDateTime): java.time.LocalDate? =
-    future(now, java.time.LocalDate.parse(term.end)).firstOrNull { it.date > now.toLocalDate() }?.date
+    future(now, java.time.LocalDate.parse(term.end))
+        .firstOrNull { it.date > now.withZoneSameInstant(campusZone).toLocalDate() }?.date

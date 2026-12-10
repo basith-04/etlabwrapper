@@ -30,6 +30,7 @@ class SignInActivity : ComponentActivity() {
     private val updates get() = (application as CampusApp).updates
     private lateinit var browser: WebView
     private lateinit var status: TextView
+    private lateinit var retry: Button
     private var checking = false
     private var established = false
     private var prepared = false
@@ -52,6 +53,8 @@ class SignInActivity : ComponentActivity() {
         screen.addView(Button(this).apply { setText(R.string.login_back); setOnClickListener { finish() } })
         status = TextView(this).apply { setText(R.string.login_opening) }
         screen.addView(status)
+        retry = Button(this).apply { visibility = View.GONE }
+        screen.addView(retry)
         browser = WebView(this).apply {
             visibility = View.INVISIBLE
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -85,24 +88,10 @@ class SignInActivity : ComponentActivity() {
                 override fun onPageFinished(view: WebView, url: String) {
                     val path = portalUri(url)?.path ?: return
                     if (loginPath(path)) {
+                        retry.visibility = View.GONE
                         status.setText(R.string.login_official)
                         browser.visibility = View.VISIBLE
-                    } else if (!checking) {
-                        browser.visibility = View.INVISIBLE
-                        checking = true
-                        status.setText(R.string.login_confirming)
-                        lifecycleScope.launch {
-                            if (repository.finishLogin()) {
-                                established = true
-                                setResult(RESULT_OK, Intent())
-                                finish()
-                            } else {
-                                checking = false
-                                status.setText(R.string.login_unconfirmed)
-                                browser.loadUrl(loginUrl)
-                            }
-                        }
-                    }
+                    } else verifySession()
                 }
             }
         }
@@ -122,6 +111,35 @@ class SignInActivity : ComponentActivity() {
                 throw failure
             } catch (_: Exception) {
                 status.setText(R.string.login_private_failure)
+            }
+        }
+    }
+
+    private fun verifySession() {
+        if (!prepared || checking || isFinishing) return
+        checking = true
+        retry.visibility = View.GONE
+        browser.visibility = View.INVISIBLE
+        status.setText(R.string.login_confirming)
+        lifecycleScope.launch {
+            val verification = repository.finishLogin()
+            checking = false
+            if (verification == LoginVerification.CONFIRMED) {
+                established = true
+                setResult(RESULT_OK, Intent())
+                finish()
+            } else {
+                val signInRequired = verification == LoginVerification.SIGN_IN_REQUIRED
+                status.setText(if (signInRequired) R.string.login_required else R.string.login_unconfirmed)
+                retry.setText(if (signInRequired) R.string.login_open_form else R.string.login_check_again)
+                retry.setOnClickListener {
+                    if (signInRequired) {
+                        retry.visibility = View.GONE
+                        status.setText(R.string.login_opening)
+                        browser.loadUrl(loginUrl)
+                    } else verifySession()
+                }
+                retry.visibility = View.VISIBLE
             }
         }
     }

@@ -47,7 +47,9 @@ internal fun AttendanceScreen(state: CampusState, now: ZonedDateTime, openSimula
     val complete = snapshot.term.confirmed && schedule?.days?.containsAll((1..5).toList()) == true &&
         state.issues[Section.TIMETABLE] == null && future.all { match(requireNotNull(it.lesson.subject), data.subjects, snapshot.timetableSubjectMatches) != null }
     if (!complete) Body("Forecasts use the available timetable and partial calendar.")
-    if (snapshot.history?.value?.through != now.toLocalDate().toString()) Body("Forecasts start tomorrow when today's recorded periods cannot be confirmed.")
+    if (!snapshot.hasTodayAttendanceBaseline(now.withZoneSameInstant(campusZone).toLocalDate())) {
+        Body("Forecasts start tomorrow when today's recorded periods cannot be confirmed.")
+    }
     var linking by rememberSaveable { mutableStateOf<String?>(null) }
     for (entry in data.subjects) {
         Panel {
@@ -117,22 +119,34 @@ internal fun AttendanceScreen(state: CampusState, now: ZonedDateTime, openSimula
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, change: ((Snapshot) -> Snapshot) -> Unit) {
+internal fun SimulatorScreen(state: CampusState, now: ZonedDateTime, refresh: () -> Unit, change: ((Snapshot) -> Snapshot) -> Unit) {
+    val snapshot = state.snapshot
     if (snapshot.attendance == null || snapshot.timetable == null) {
         Panel { Body("Sync your timetable and attendance to run a simulation.") }
         return
     }
     val counts = snapshot.attendanceSubjects()
-    val tomorrow = now.toLocalDate().plusDays(1)
+    val today = now.withZoneSameInstant(campusZone).toLocalDate()
+    val tomorrow = today.plusDays(1)
+    val remaining = snapshot.remainingToday(now)
+    val todayNeedsSync = remaining.isNotEmpty() && !snapshot.hasTodayAttendanceBaseline(today)
     val nextTeachingDay = snapshot.nextSimulatableDay(now)
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val date = selected?.let(LocalDate::parse)?.takeIf { it >= tomorrow } ?: nextTeachingDay ?: tomorrow
+    val date = selected?.let(LocalDate::parse)?.takeIf { it >= today } ?: snapshot.defaultSimulationDate(now)
+    LaunchedEffect(today, snapshot.session) {
+        if (todayNeedsSync && snapshot.session == Session.ACTIVE && !state.refreshing) refresh()
+    }
     var picker by rememberSaveable { mutableStateOf(false) }
     var skipped by rememberSaveable(date) { mutableStateOf(emptyList<Int>()) }
     val future = remember(snapshot, now, date) { snapshot.future(now, date) }
     val onDate = future.filter { it.date == date }
     val eligible = onDate.map { it.lesson.period }
     val selectedPeriods = skipped.intersect(eligible.toSet())
+    LaunchedEffect(eligible, state.refreshing) {
+        if (!(date == today && todayNeedsSync && state.refreshing)) {
+            skipped = skipped.filter { it in eligible }
+        }
+    }
     val overrides = snapshot.timetableSubjectMatches
     val predictions = scenarios(counts, future, date, selectedPeriods, overrides)
     val selectedClasses = onDate.filter { it.lesson.period in selectedPeriods }
@@ -144,25 +158,37 @@ internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, change: ((S
     Panel {
         Title(date.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMM", java.util.Locale.ENGLISH)))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (remaining.isNotEmpty()) {
+                FilterChip(date == today, { selected = today.toString() }, label = { Text("Today") })
+            }
             FilterChip(date == tomorrow, { selected = tomorrow.toString() }, label = { Text("Tomorrow") })
             if (nextTeachingDay != null && nextTeachingDay != tomorrow) {
                 FilterChip(date == nextTeachingDay, { selected = nextTeachingDay.toString() }, label = { Text("Next class day") })
             }
-            OutlinedButton({ picker = true }, enabled = snapshot.term.contains(tomorrow) || nextTeachingDay != null) {
+            OutlinedButton({ picker = true }, enabled = snapshot.term.contains(today) ||
+                snapshot.term.contains(tomorrow) || nextTeachingDay != null) {
                 Text("Pick date")
+            }
+        }
+        if (todayNeedsSync) {
+            Body(if (state.refreshing) "Syncing attendance for today…" else "Sync attendance to simulate today.")
+            if (snapshot.session == Session.ACTIVE && !state.refreshing) {
+                TextButton(refresh) { Text("Sync attendance") }
             }
         }
     }
     Panel {
         Title("What would you skip?")
         if (eligible.isEmpty()) {
-            Body(if (nextTeachingDay == null) "No future classes in the current teaching calendar."
-                else "No scheduled classes on this date. Choose another day.")
+            Body(when {
+                date == today && todayNeedsSync -> "Today’s estimate needs up-to-date period records. You can still simulate a later date."
+                date == today -> "No remaining classes today. Choose another day."
+                nextTeachingDay == null -> "No future classes in the current teaching calendar."
+                else -> "No scheduled classes on this date. Choose another day."
+            })
         } else {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val presets = listOf("All day" to eligible, "Morning" to eligible.filter { it in 1..3 },
-                    "Afternoon" to eligible.filter { it in 4..6 })
-                for ((label, slots) in presets) {
+                for ((label, slots) in skipPresets(date == today, eligible)) {
                     val active = slots.isNotEmpty() && selectedPeriods == slots.toSet()
                     FilterChip(active, { skipped = if (active) emptyList() else slots }, enabled = slots.isNotEmpty(),
                         label = { Text(label) })
@@ -217,7 +243,7 @@ internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, change: ((S
         for (scenario in predictions) {
             Panel(Lavender) {
                 Title(scenario.subject.name)
-                Body("Now · ${scenario.current.detail()}")
+                Body("Current · ${scenario.current.detail()}")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
                         Body("If you attend")
@@ -278,7 +304,7 @@ internal fun SimulatorScreen(snapshot: Snapshot, now: ZonedDateTime, change: ((S
     }
     if (picker) {
         DateChooser(date, { picker = false }, { selected = it.toString() }) {
-            it >= tomorrow && snapshot.term.contains(it)
+            it >= today && snapshot.term.contains(it)
         }
     }
 }

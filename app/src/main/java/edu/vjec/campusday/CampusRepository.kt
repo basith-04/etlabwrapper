@@ -48,7 +48,7 @@ fun portalUri(value: String): URI? = runCatching { URI(value) }.getOrNull()?.tak
         (it.port == -1 || it.port == 443) && it.userInfo == null
 }
 
-fun loginPath(path: String) = path.trimEnd('/').substringBeforeLast(".html").endsWith("/login", true)
+fun loginPath(path: String) = path.trimEnd('/').removeSuffix(".html") == "/user/login"
 
 internal class PortalClient(private val userAgent: String) {
     fun get(route: String) = request(route)
@@ -73,7 +73,7 @@ internal class PortalClient(private val userAgent: String) {
         var uri = portalUri(if (route.startsWith('/')) portalOrigin + route else route) ?: throw ChangedMarkup()
         var posting = formBody != null
         repeat(8) {
-            if (loginPath(uri.path.orEmpty())) throw ExpiredSession()
+            if (loginPath(uri.path.orEmpty())) throw ChangedMarkup()
             if (surveyOnly && surveyUri(uri.toString()) == null) throw ChangedMarkup()
             val cookies = CookieManager.getInstance()
             val connection = uri.toURL().openConnection() as HttpsURLConnection
@@ -97,11 +97,12 @@ internal class PortalClient(private val userAgent: String) {
                     connection.outputStream.use { it.write(body) }
                 }
                 val code = connection.responseCode
-                if (code == 401) throw ExpiredSession()
                 if (code in setOf(301, 302, 303, 307, 308)) {
                     val location = connection.getHeaderField("Location") ?: throw ChangedMarkup()
-                    val target = portalUri(uri.resolve(location).toString()) ?: throw ChangedMarkup()
+                    val resolved = runCatching { uri.resolve(location) }.getOrNull() ?: throw ChangedMarkup()
+                    val target = portalUri(resolved.toString()) ?: throw ChangedMarkup()
                     storeCookies(connection, cookies, uri)
+                    if (loginPath(target.path.orEmpty())) throw ExpiredSession()
                     if (posting && code !in setOf(301, 302, 303)) throw ChangedMarkup()
                     posting = false
                     uri = target
@@ -119,8 +120,8 @@ internal class PortalClient(private val userAgent: String) {
                         }
                         body.toString(Charsets.UTF_8.name())
                     }
-                    if (isLoginHtml(result)) throw ExpiredSession()
                     storeCookies(connection, cookies, uri)
+                    if (isLoginHtml(result, uri.toString())) throw ExpiredSession()
                     return result to uri.toString()
                 }
             } finally {
@@ -131,14 +132,29 @@ internal class PortalClient(private val userAgent: String) {
     }
 
     private fun storeCookies(connection: HttpsURLConnection, cookies: CookieManager, uri: URI) {
-        connection.headerFields.entries.filter { it.key.equals("Set-Cookie", true) }
-            .flatMap { it.value }.forEach { cookies.setCookie(uri.toString(), it) }
+        val updates = connection.headerFields.entries.filter { it.key.equals("Set-Cookie", true) }.flatMap { it.value }
+        if (updates.isEmpty()) return
+        updates.forEach { cookies.setCookie(uri.toString(), it) }
+        cookies.flush()
     }
 
     fun page(route: String) = get(route).let { (html, url) -> PortalHtml.document(html, url) }
 }
 
 private class PortalUnavailable : IOException()
+
+internal enum class LoginVerification { CONFIRMED, SIGN_IN_REQUIRED, RETRY }
+
+internal fun sessionNeedsSignIn(probe: () -> Unit): Boolean = try {
+    probe()
+    false
+} catch (_: ExpiredSession) {
+    true
+} catch (_: IOException) {
+    false
+} catch (_: ChangedMarkup) {
+    false
+}
 
 private class Vault(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "student.snapshot"))
@@ -264,37 +280,40 @@ class CampusRepository(private val app: CampusApp) {
         }
     }
 
-    suspend fun finishLogin(): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun finishLogin(): LoginVerification = withContext(Dispatchers.IO) {
         lock.withLock {
-            if (!loginOpen) return@withLock false
+            if (!loginOpen) return@withLock LoginVerification.RETRY
             val epoch = accountEpoch.get()
             try {
+                CookieManager.getInstance().flush()
                 val (_, finalUrl) = client.get(timetablePath)
-                if (portalUri(finalUrl)?.path?.trimEnd('/') != timetablePath) return@withLock false
+                if (portalUri(finalUrl)?.path?.trimEnd('/') != timetablePath) return@withLock LoginVerification.RETRY
                 val account = try {
                     val page = client.page(attendancePath)
                     val regular = PortalHtml.regularLink(page)?.let(client::page) ?: page
                     FeedbackHtml.accountKey(regular)
                 } catch (_: ExpiredSession) {
-                    return@withLock false
+                    return@withLock if (sessionNeedsSignIn { client.get(timetablePath) }) LoginVerification.SIGN_IN_REQUIRED
+                        else LoginVerification.RETRY
                 } catch (_: IOException) {
                     null
                 } catch (_: ChangedMarkup) {
                     null
                 }
-                if (accountEpoch.get() != epoch) return@withLock false
+                if (accountEpoch.get() != epoch) return@withLock LoginVerification.RETRY
                 val fresh = feedbackAfterLogin(current.value.snapshot, account)
                 commit(fresh)
-                CookieManager.getInstance().flush()
                 current.value = CampusState(fresh)
                 loginOpen = false
-                true
+                LoginVerification.CONFIRMED
             } catch (failure: CancellationException) {
                 throw failure
+            } catch (_: ExpiredSession) {
+                LoginVerification.SIGN_IN_REQUIRED
             } catch (_: Exception) {
-                false
+                LoginVerification.RETRY
             }
-        }.also { if (it) CampusWidget.renderAll(app) }
+        }.also { if (it == LoginVerification.CONFIRMED) CampusWidget.renderAll(app) }
     }
 
     suspend fun cancelLogin() = lock.withLock {
@@ -349,6 +368,8 @@ class CampusRepository(private val app: CampusApp) {
             try {
                 account.operation()
             } catch (expired: ExpiredSession) {
+                account.ensureCurrent()
+                if (!sessionNeedsSignIn { client.get(timetablePath) }) throw PortalUnavailable()
                 expireSession()
                 throw expired
             }
@@ -374,8 +395,8 @@ class CampusRepository(private val app: CampusApp) {
             else current.value.issues + (section to issue))
     }
 
-    suspend fun refresh() = withContext(Dispatchers.IO) {
-        if (!lock.tryLock()) return@withContext
+    suspend fun refresh(waitForTurn: Boolean = false) = withContext(Dispatchers.IO) {
+        if (waitForTurn) lock.lock() else if (!lock.tryLock()) return@withContext
         try {
             if (loginOpen || current.value.snapshot.session != Session.ACTIVE) return@withContext
             current.value = current.value.copy(refreshing = true)
@@ -398,7 +419,9 @@ class CampusRepository(private val app: CampusApp) {
                     val page = landing.getOrThrow()
                     val source = report ?: page
                     val link = PortalHtml.historyLink(source) ?: if (source != page) PortalHtml.historyLink(page) else null
-                    val history = PortalHtml.history(link?.let(client::page) ?: page)
+                    // The landing page may have been read before the attendance totals.
+                    val historyPage = link?.let(client::page) ?: if (source != page) client.page(attendancePath) else page
+                    val history = PortalHtml.history(historyPage)
                     it.copy(history = saved(history))
                 }
                 section(Section.RESULTS) {
@@ -427,7 +450,11 @@ class CampusRepository(private val app: CampusApp) {
             catch (_: Exception) { flag(section, SyncIssue.STORAGE) }
         } catch (failure: Exception) {
             val issue = when (failure) {
-                is CancellationException, is ExpiredSession -> throw failure
+                is CancellationException -> throw failure
+                is ExpiredSession -> {
+                    if (sessionNeedsSignIn { client.get(timetablePath) }) throw failure
+                    SyncIssue.PORTAL
+                }
                 is ChangedMarkup, is IllegalArgumentException -> SyncIssue.FORMAT
                 is PortalUnavailable -> SyncIssue.PORTAL
                 is IOException -> SyncIssue.OFFLINE

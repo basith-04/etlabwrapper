@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
         signInOpen = false
         if (result.resultCode == RESULT_OK && updates.state.value.screen == UpdateScreen.ALLOWED) {
             repository.feedback.refresh()
-            repository.scope.launch { repository.refresh() }
+            repository.scope.launch { repository.refresh(waitForTurn = true) }
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
                 if (update.screen == UpdateScreen.ALLOWED) {
                     val state by repository.state.collectAsState()
                     CampusScreen(state, destination.value, { destination.value = it },
-                        refresh = { repository.scope.launch { repository.refresh() } },
+                        refresh = { repository.scope.launch { repository.refresh(waitForTurn = true) } },
                         login = {
                             if (!signInOpen && updates.state.value.screen == UpdateScreen.ALLOWED) {
                                 signInOpen = true
@@ -316,7 +316,7 @@ private fun CampusScreen(state: CampusState, destination: String, navigate: (Str
                         TodayScreen(state, now)
                     }
                     destination == "Attendance" -> AttendanceScreen(state, now, { navigate("Skip simulator") }, change)
-                    destination == "Skip simulator" -> SimulatorScreen(state.snapshot, now, change)
+                    destination == "Skip simulator" -> SimulatorScreen(state, now, refresh, change)
                     else -> ResultsScreen(state, change)
                 }
             }

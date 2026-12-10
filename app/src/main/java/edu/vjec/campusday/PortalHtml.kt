@@ -70,17 +70,20 @@ private fun tables(doc: Document): List<Table> = doc.select("table").mapNotNull 
     Table(table, cells.map { key(it.text()) }, rows.drop(header + 1))
 }
 
-private fun validate(doc: Document) {
-    if (doc.selectFirst("form input[type=password]") != null) throw ExpiredSession()
+internal fun isLoginHtml(html: String, pageUrl: String): Boolean = Jsoup.parse(html, pageUrl).select("form").any { form ->
+    val action = portalUri(form.absUrl("action")) ?: return@any false
+    if (!loginPath(action.path) || !form.attr("method").equals("post", true)) return@any false
+    form.selectFirst("input[type=password][name]") != null && form.select("input[name]").any {
+        val name = it.attr("name").substringAfterLast('[').removeSuffix("]")
+        it.attr("type").lowercase(Locale.ROOT) in setOf("", "text", "email") &&
+            name.lowercase(Locale.ROOT) in setOf("username", "user_name", "email", "login")
+    }
 }
-
-fun isLoginHtml(html: String) = Jsoup.parse(html).selectFirst("form input[type=password]") != null
 
 data class ResultLink(val semester: Int, val href: String, val date: LocalDate?, val publication: Long?)
 
 object PortalHtml {
-    fun document(html: String, url: String = "https://vjec.etlab.app/"): Document =
-        Jsoup.parse(html, url).also(::validate)
+    fun document(html: String, url: String = portalOrigin): Document = Jsoup.parse(html, url)
 
     fun regularLink(doc: Document): String? = uniqueLink(doc) { label, href ->
         val slug = key(href.substringBefore('?').substringAfterLast('/'))
@@ -278,6 +281,7 @@ object PortalHtml {
         need(slots.distinct().size == slots.size)
         val records = mutableListOf<PeriodRecord>()
         val dates = mutableListOf<LocalDate>()
+        val coveredDates = mutableSetOf<String>()
         val month by lazy { selectedAttendanceMonth(doc) }
         for (row in table.rows.filterNot(::emptyNotice)) {
             val dateCell = row.first()
@@ -292,6 +296,7 @@ object PortalHtml {
                 need(row.size == 2 && row[1].attr("colspan").toIntOrNull() == slots.size)
                 continue
             }
+            coveredDates += date.toString()
             for ((index, cell) in row.drop(1).withIndex()) {
                 val tokens = key(cell.className()).split(' ')
                 val absent = "absent" in tokens
@@ -305,7 +310,7 @@ object PortalHtml {
             }
         }
         need(dates.isNotEmpty() && dates.distinct().size == dates.size)
-        return History(records, dates.maxOrNull()?.toString())
+        return History(records, dates.maxOrNull()?.toString(), PeriodGridCoverage(coveredDates, slots.toSet()))
     }
 
     private fun selectedAttendanceMonth(doc: Document): YearMonth? {

@@ -55,6 +55,72 @@ class PilotTest {
         assertEquals(Count(5, 7), scenario.skip)
     }
 
+    @Test fun todayPresetsUseOnlyFutureStartsInCampusTime() {
+        val fullAfternoon = timetable.copy(lessons = timetable.lessons + Lesson(5, b, date = monday.toString()))
+        val snapshot = Snapshot(
+            timetable = Saved(fullAfternoon, 1),
+            attendance = Saved(Attendance(listOf(SubjectCount(b, Count(3, 4)))), 2),
+            history = Saved(History(emptyList(), monday.toString()), 3)
+        )
+        fun presets(time: String) = skipPresets(true, snapshot.future(now(time), monday).map { it.lesson.period }).toMap()
+        assertEquals(listOf(3), presets("11:05:00").getValue("Next class"))
+        assertEquals(listOf(4), presets("12:30:00").getValue("Next class"))
+        assertEquals(listOf(5, 6), presets("13:30:00").getValue("Afternoon"))
+        assertEquals(listOf(5, 6), presets("13:30:00").getValue("Remaining classes"))
+        assertEquals(listOf(6), presets("14:00:00").getValue("Afternoon"))
+        assertTrue(presets("13:30:00").getValue("Morning").isEmpty())
+        val anotherZone = now("13:30:00").withZoneSameInstant(java.time.ZoneOffset.UTC)
+        assertEquals(listOf(5, 6), snapshot.future(anotherZone, monday).map { it.lesson.period })
+        assertEquals(monday, snapshot.defaultSimulationDate(anotherZone))
+    }
+
+    @Test fun sameDayRequiresFreshCoveredHistoryAndKeepsFutureDatesAvailable() {
+        val attendance = Saved(Attendance(listOf(SubjectCount(a, Count(3, 4)))), 20)
+        val recorded = PeriodRecord(monday.toString(), 4, b, false)
+        val covered = History(listOf(recorded), monday.toString())
+        val snapshot = Snapshot(Saved(timetable, 1), attendance, Saved(covered, 20))
+        val lunch = now("12:30:00")
+        val tomorrow = monday.plusDays(1)
+        assertEquals(listOf(6), snapshot.future(lunch, monday).map { it.lesson.period })
+        for (history in listOf(null, Saved(covered, 19), Saved(covered.copy(through = null), 21),
+                Saved(covered.copy(through = monday.minusDays(1).toString()), 21))) {
+            val unsafe = snapshot.copy(history = history)
+            assertTrue(unsafe.future(lunch, monday).isEmpty())
+            assertEquals(tomorrow, unsafe.defaultSimulationDate(lunch))
+            assertEquals(listOf(tomorrow), unsafe.future(lunch, tomorrow).map { it.date })
+        }
+    }
+
+    @Test fun canceledOrFinishedClassesCannotBeSelectedForToday() {
+        val scheduled = Snapshot(
+            Saved(timetable, 1), Saved(Attendance(emptyList()), 2), Saved(History(emptyList(), monday.toString()), 3)
+        )
+        val cancelPeriod = timetable.copy(lessons = timetable.lessons + Lesson(4, null, date = monday.toString()))
+        val changed = scheduled.copy(timetable = Saved(cancelPeriod, 4))
+        assertEquals(listOf(6), changed.future(now("12:30:00"), monday).map { it.lesson.period })
+        val canceled = scheduled.copy(term = Term(overrides = listOf(DayOverride(monday.toString()))))
+        assertTrue(canceled.remainingToday(now("08:30:00")).isEmpty())
+        assertEquals(monday.plusDays(1), canceled.defaultSimulationDate(now("08:30:00")))
+        assertTrue(scheduled.future(now("15:10:00"), monday).isEmpty())
+        assertEquals(monday.plusDays(1), scheduled.defaultSimulationDate(now("15:10:00")))
+    }
+
+    @Test fun aMonthlyGridCanCoverTodayEvenWhenItAlsoShowsFutureDates() {
+        val coverage = PeriodGridCoverage(setOf(monday.toString(), monday.plusDays(1).toString()), bells.keys)
+        val record = PeriodRecord(monday.toString(), 4, b, false)
+        val history = History(listOf(record), monday.plusDays(1).toString(), coverage)
+        val snapshot = Snapshot(
+            Saved(timetable, 1), Saved(Attendance(listOf(SubjectCount(a, Count(3, 4)))), 2), Saved(history, 3)
+        )
+        val lunch = now("12:30:00")
+        assertEquals(listOf(6), snapshot.future(lunch, monday).map { it.lesson.period })
+        assertTrue(snapshot.copy(history = Saved(history, 1)).future(lunch, monday).isEmpty())
+        for (incomplete in listOf(coverage.copy(dates = setOf(monday.plusDays(1).toString())),
+                coverage.copy(periods = setOf(1, 2, 3, 4, 5)))) {
+            assertTrue(snapshot.copy(history = Saved(history.copy(grid = incomplete), 3)).future(lunch, monday).isEmpty())
+        }
+    }
+
     @Test fun regularAttendanceAndMalformedValues() {
         val data = """
             <section><h2>Duty Leave</h2><table><tr><th>Subject</th><th>Present</th><th>Held</th></tr>
@@ -69,7 +135,9 @@ class PilotTest {
             PortalHtml.attendance(PortalHtml.document(data.replace("<td>17</td>", "<td>—</td>")), false)
         }
         assertThrows(ChangedMarkup::class.java) { PortalHtml.attendance(PortalHtml.document("<p>Unavailable</p>"), true) }
-        assertThrows(ExpiredSession::class.java) { PortalHtml.document("<form><input type=password></form>") }
+        assertThrows(ChangedMarkup::class.java) {
+            PortalHtml.attendance(PortalHtml.document("<form><input type=password></form>"), true)
+        }
     }
 
     @Test fun expiryKeepsSnapshotAndFreshLoginDropsAccountState() {
